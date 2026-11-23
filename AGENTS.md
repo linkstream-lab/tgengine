@@ -75,3 +75,10 @@ tmux 内必须显式 `eval "$(conda shell.bash hook)"` + `conda activate`。用 
 - `project_mamba_fastpath_glibc.md` — fast-path + glibc 2.39 修复全过程
 - `project_tgn_cpp_benchmark.md` — tgn.cpp 编译环境适配
 - `reference_gpu_mapping.md` — scnu GPU 映射
+
+## 7. 性能优化迭代
+
+- 先固定实际工作负载、精度和训练语义。定位 GPU 等待用 Nsight Systems 的 CPU/CUDA 时间线，定位算子用 PyTorch Profiler。可复用的采集命令见[性能报告](docs/performance_report.md#dygformer-的训练时间线)。
+- 从热身后的连续批次开始。按热点在整步中的占比、能省的时间和验证成本排序。只在短窗口无法回答整轮吞吐、收敛或长期状态问题时延长训练。
+- 每次只验证一个假设，在相同输入和精度下做无 profiler 的短窗口 A/B。差异接近运行波动时，先交替重复短窗口，再决定是否保留改动。
+- 用批次数限定诊断工作量。借用 GPU 的作业退出时恢复矿工，避免固定墙钟时限导致训练和挖矿重叠。

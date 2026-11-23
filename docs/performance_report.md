@@ -4,6 +4,23 @@
 
 TGEngine 是面向连续时间动态图（CTDG）链接预测的高性能训练/推理框架。本报告对比 TGEngine 与 DyGLib（学术界最广泛使用的 CTDG 实现库）在标准 benchmark 数据集上的端到端训练性能。
 
+## DyGFormer 的训练时间线
+
+Reddit，单张 RTX 4080，FP32，batch size 200，K=63，patch=2。两次采集均先通过常规同步训练路径更新 32 步。Nsight Systems 记录随后 32 步的 CUDA 活动和 NVTX 阶段，PyTorch Profiler 独立记录随后 8 步用于算子归因。
+
+![Reddit 上 DyGFormer 的训练时间线。上图汇总 32 步，下图展开第 48、49 批的 CPU 阶段和 GPU 活动。](../benchmarks/results/reddit-dygformer-timeline-4080.png)
+
+在 Nsight 的 1,419.0 ms 窗口内，对训练进程的 kernel、拷贝和清零区间取并集，设备活跃 535.6 ms（37.7%）。另有 724.8 ms（51.1%）处于上一次 GPU 活动结束到下一次活动的 CUDA API 开始之间，由 correlation ID 关联调用与设备活动。其余 158.6 ms（11.2%）为空档的剩余部分。前向与损失阶段观测到 317.4 ms 空档，反向与参数更新阶段观测到 527.8 ms 空档。这两个阶段合计占 95.7% 的空档。32 步共发出 22,016 个 GPU kernel，平均每步 688 个。
+
+在 PyTorch Profiler 的 8 步中，按发射调用所属阶段归因，负采样与批次准备占设备活动时长之和的 1.2%。按发射算子归因，`aten::mm`、`aten::addmm` 和 `aten::bmm` 合计占 54.7%。由此将减少模型前向和反向的细粒度调度列为优先验证的框架优化。Nsight 下每步均值为 44.3 ms，先前无 profiler 的完整首轮平均为 34.45 ms；采集会扰动 CPU 发射节奏，上述空档比例不能直接换算为可实现的加速比。[无 profiler 的首轮数据](../benchmarks/results/reddit-pair-first-epoch-4080.csv)
+
+以下命令在已安装 TGEngine 的环境中，从仓库根目录采集同一配置。scnu 上按 AGENTS.md 选择物理 RTX 4080，并用训练启动器替换 `python`。算子 trace 可在 Perfetto 中打开，`.nsys-rep` 可在 Nsight Systems 中打开。
+
+```bash
+python benchmarks/speed/profile_sync_training.py configs/dygformer/reddit.yaml --data-root "$DATA_ROOT" --trace reddit.trace.json.gz
+nsys profile --trace=cuda,nvtx --sample=none --cpuctxsw=none --capture-range=cudaProfilerApi --capture-range-end=stop --export=sqlite -o reddit python benchmarks/speed/profile_sync_training.py configs/dygformer/reddit.yaml --data-root "$DATA_ROOT" --nsight --steps 32
+```
+
 ## DyGFormer 与 FreeDyG 的邻居计数和端点复用（2026-11-23）
 
 对任一有效邻居 ID，共用算子返回它在左、右历史中各自出现的次数，输出仍按该邻居在原窗口中的位置排列。节点 0 是 TGEngine 的有效 ID，填充 ID 为 −1。旧的小窗口广播和大窗口散射路径会把交叉频数对到另一侧的位置。旧验证脚本也使用了相同的位置约定，所以两种实现彼此一致仍会漏掉这个错误。
