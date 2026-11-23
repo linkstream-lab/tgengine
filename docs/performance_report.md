@@ -1,5 +1,20 @@
 # TGEngine Framework Performance Report
 
+## 同一 Mamba 编码器的端点合批（2026-11-23）
+
+在 tgbl-comment 三列 FP32 工作负载上，源节点、目标节点和负目标节点各有一组独立历史序列。原路径对同一编码器调用三次，每次处理 200 条。启用 `model.batch_endpoints` 后，把这三组沿批维合成 600 条序列，一次编码后按角色拆回。各序列的时间顺序、掩码、正负样本配对及两项损失保持一致。参数和检查点形状相同。该选项默认关闭，仓库的 tgbl-comment 示例已启用；真实 CUDA Mamba 和兼容形状的批次可走此路径。
+
+| 范围 | 分别编码 → 合批编码，ms/步 | 正事件/s | 训练峰值 MiB |
+|---|---:|---:|---:|
+| 100 万事件前缀 | 6.59 → 6.10 | 30,338 → 32,778 | 1,245 → 1,301 |
+| 全部 44,314,507 条事件 | 6.66 → 6.12 | 30,018 → 32,655 | 3,067 → 3,123 |
+
+两侧均用共享历史索引、CUDA Graph 重放及相同负采样。前缀使用隔离的 forward 原型，按 A/B/B/A 交替四个进程，每侧取六个稳定窗口的中位数。全图对照为原实现 `35d4db5` 与正式合批实现，各用一个新进程，取三个连续 96 步窗口的中位数。从训练分段中点开始，计时含实际批次供给及 Adam 更新。全图两个进程的窗口范围分别为 6.63–6.69 ms/步 与 6.11–6.19 ms/步。该结果衡量已加载数据的训练步。[原始窗口、损失及显存](../benchmarks/results/tgbl-comment-mamba-endpoints-4080.json)
+
+此前的百万前缀 Nsight 采集中，按图提交关联八个批次并计入设备执行的尾部，每步设备执行跨度为 6.72 ms，其中 selective scan 前向 1.22 ms、反向 2.95 ms，相邻两次图执行之间空档约 0.017 ms。这给出了优先检查编码器批量大小的依据。上表测量整个改动的墙钟收益，尚未单独归因到某个 kernel。
+
+为复现，在 tgbl-comment 配置的两份副本中分别设置 `model.batch_endpoints` 为 `false` 和 `true`，对同一数据目录各运行 `scripts/run_mamba.sh benchmarks/speed/bench_large_graph.py CONFIG --data-root "$DATA_ROOT" --mode replay`。固定输入的真实 CUDA 测试对照逐角色编码与合批编码的预测、梯度、参数及 Adam 状态，并检查末批与检查点恢复。成对构造邻居特征的模型需要单独分析其角色依赖。[回归测试](../tests/test_indexed_history.py)
+
 ## 真实大图上的 Mamba 训练（2026-11-23）
 
 单张 RTX 4080（16,376 MiB），DyGMamba，FP32，K=32，batch size 200，d_model=64，两层，134,720 个参数。训练使用 1 个随机负例、seed 42 和 Adam。每组对照使用相同的事件、特征顺序、负采样、初始权重与训练代码。CUDA Graph 重放包括历史查询、前向、反向和参数更新。[配置](../configs/dygmamba/tgbl-comment.yaml) · [逐次耗时、损失、验证 AP、显存、RSS 和 I/O 字节](../benchmarks/results/tgbl-comment-large-4080.json)
@@ -43,7 +58,7 @@ CPU 和 CUDA 上，索引返回的 ID、时间、掩码、特征逐元素等于�
 
 ### 复现
 
-使用兼容的 CUDA Mamba 与 causal-conv1d 环境。scnu 通过项目的 glibc 2.39 启动器运行，测试环境为 PyTorch 2.9.1+cu128、驱动 570.172.08。两侧使用相同的 causal-conv1d CUDA 扩展及匹配的 cuDNN 9，均设置 OMP_NUM_THREADS=4。先为每个特征组合创建独立数据目录；首 100 万条加 `--events 1000000`，单列加 `--features words`。在单列配置中设置 `data.edge_columns: [words]`。下列命令在已选定目标卡、设好 DATA_ROOT 和 RAW_CSV 的环境执行。
+使用兼容的 CUDA Mamba 与 causal-conv1d 环境。scnu 通过项目的 glibc 2.39 启动器运行，测试环境为 PyTorch 2.9.1+cu128、驱动 570.172.08。两侧使用相同的 causal-conv1d CUDA 扩展及匹配的 cuDNN 9，均设置 OMP_NUM_THREADS=4。先为每个特征组合创建独立数据目录；首 100 万条加 `--events 1000000`，单列加 `--features words`。在单列配置中设置 `data.edge_columns: [words]`。以下基线命令使用提交 `35d4db5` 的配置，或在新配置的副本中设置 `model.batch_endpoints: false`。执行前选定目标卡并设置 DATA_ROOT 和 RAW_CSV。
 
 ```bash
 python benchmarks/speed/prepare_comment.py "$RAW_CSV" "$DATA_ROOT/tgbl-comment/events_edgelist.csv"
@@ -53,7 +68,7 @@ scripts/run_mamba.sh benchmarks/speed/bench_large_graph.py "$cfg" --data-root "$
 scripts/run_mamba.sh -m tgengine train "$cfg" data.root="$DATA_ROOT" training.epochs=1 training.eval_strategy=all
 ```
 
-复现原版前缀对照时，在 `9f55259` 的独立 checkout 中复制同一个计时脚本和 YAML，删除 YAML 的 `data.edge_columns` 与 `training.replay_batches`，继续读取同一投影文件，使用 `--mode eager`。采集用 `benchmarks/speed/profile_sync_training.py`，预热 8 步，PyTorch Profiler 指定 `--steps 3 --trace mamba.trace.json.gz`，Nsight 指定 `--steps 8 --nsight`，调用方式见下文训练时间线。重放侧增加 `--replay` 及 Nsight 的 `--cuda-graph-trace=node`。时间线采集会扰动提交节奏，表中吞吐取自独立的无 profiler 进程。
+复现原版前缀对照时，在 `9f55259` 的独立 checkout 中复制同一个计时脚本和 YAML，删除 YAML 的 `data.edge_columns`、`training.replay_batches` 和新版配置中的 `model.batch_endpoints`，继续读取同一投影文件，使用 `--mode eager`。采集用 `benchmarks/speed/profile_sync_training.py`，预热 8 步，PyTorch Profiler 指定 `--steps 3 --trace mamba.trace.json.gz`，Nsight 指定 `--steps 8 --nsight`，调用方式见下文训练时间线。重放侧增加 `--replay` 及 Nsight 的 `--cuda-graph-trace=node`。时间线采集会扰动提交节奏，表中吞吐取自独立的无 profiler 进程。
 
 ## 概述
 

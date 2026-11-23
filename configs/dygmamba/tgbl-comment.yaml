@@ -8,6 +8,7 @@ model:
   d_model: 64
   n_layers: 2
   K: 32
+  batch_endpoints: true
 
 training:
   batch_size: 200

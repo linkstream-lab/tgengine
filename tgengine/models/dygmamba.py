@@ -26,9 +26,10 @@ class DyGMamba(TemporalModel):
     )
 
     def __init__(self, d_model: int = 172, d_edge: int = 172, n_layers: int = 2,
-                 K: int = gather_spec.neighbors.k):
+                 K: int = gather_spec.neighbors.k, batch_endpoints: bool = False):
         super().__init__()
         self.gather_spec = replace(self.gather_spec, neighbors=NeighborSpec(k=K))
+        self.batch_endpoints = batch_endpoints
         self.time_enc = Time2Vec(d_model)
         self.feat_proj = nn.Linear(d_edge + d_model, d_model)
         self.encoder = MambaSeqEncoder(d_model, n_layers)
@@ -39,18 +40,35 @@ class DyGMamba(TemporalModel):
         return self.encoder._has_mamba
 
     def encode(self, batch: PreparedBatch) -> EmbeddingBundle:
+        histories = (batch.src_neighbors, batch.dst_neighbors, batch.neg_neighbors)
+        if (
+            self.batch_endpoints and self.encoder._has_mamba
+            and batch.time.is_cuda and batch.batch_size > 0
+            and batch.src_neighbors is not None
+            and all(
+                history is not None and history.batch_size == batch.batch_size
+                and history.seq_len == batch.src_neighbors.seq_len
+                for history in histories
+            )
+        ):
+            encoded = self._encode_history(
+                torch.cat([history.timestamps for history in histories]),
+                torch.cat([history.edge_feats for history in histories]),
+                torch.cat([history.mask for history in histories]),
+                batch.time.repeat(len(histories)),
+            )
+            src, dst, neg = encoded.split(batch.batch_size)
+            return EmbeddingBundle(src=src, dst=dst, neg=neg)
+
         src = self._encode_neighbors(batch.src_neighbors, batch.time)
         dst = self._encode_neighbors(batch.dst_neighbors, batch.time)
         neg = self._encode_neighbors(batch.neg_neighbors, batch.time)
         return EmbeddingBundle(src=src, dst=dst, neg=neg)
 
     def forward(self, batch: PreparedBatch) -> ModelOutput:
-        src_emb = self._encode_neighbors(batch.src_neighbors, batch.time)
-        dst_emb = self._encode_neighbors(batch.dst_neighbors, batch.time)
-        neg_emb = self._encode_neighbors(batch.neg_neighbors, batch.time)
-
-        pos_score = self.decoder(src_emb, dst_emb)
-        neg_score = self.decoder(src_emb, neg_emb)
+        embeddings = self.encode(batch)
+        pos_score = self.score_pairs(embeddings.src, embeddings.dst)
+        neg_score = self.score_pairs(embeddings.src, embeddings.neg)
 
         loss = F.binary_cross_entropy_with_logits(pos_score, torch.ones_like(pos_score))
         loss += F.binary_cross_entropy_with_logits(neg_score, torch.zeros_like(neg_score))
@@ -58,10 +76,13 @@ class DyGMamba(TemporalModel):
         return ModelOutput(loss=loss, pos_score=pos_score, neg_score=neg_score)
 
     def _encode_neighbors(self, nbrs, query_times):
-        dt = query_times.unsqueeze(1) - nbrs.timestamps
+        return self._encode_history(nbrs.timestamps, nbrs.edge_feats, nbrs.mask, query_times)
+
+    def _encode_history(self, timestamps, edge_feats, mask, query_times):
+        dt = query_times.unsqueeze(1) - timestamps
         time_feat = self.time_enc(dt)
-        seq = self.feat_proj(torch.cat([nbrs.edge_feats, time_feat], dim=-1))
-        return self.encoder(seq, nbrs.mask)
+        seq = self.feat_proj(torch.cat([edge_feats, time_feat], dim=-1))
+        return self.encoder(seq, mask)
 
     @property
     def supports_independent_encode(self) -> bool:

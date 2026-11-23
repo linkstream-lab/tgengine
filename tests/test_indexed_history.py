@@ -52,11 +52,19 @@ def test_selected_columns(tmp_path):
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires real Mamba CUDA kernels")
-def test_mamba_indexed_replay_and_checkpoint(tmp_path):
+@pytest.mark.parametrize(("train_end", "batch_endpoints", "batch_sizes"), [
+    pytest.param(6, False, [2, 2, 2], id="repeated-replay"),
+    pytest.param(5, True, [2, 2, 1], id="batched-endpoints-with-tail"),
+])
+def test_mamba_indexed_replay_and_checkpoint(tmp_path, train_end, batch_endpoints, batch_sizes):
     ds = data()
+    ds.train_end = train_end
+
     def make(indexed):
         torch.manual_seed(102)
-        model = DyGMamba(d_model=16, d_edge=8, n_layers=1, K=4)
+        model = DyGMamba(
+            d_model=16, d_edge=8, n_layers=1, K=4, batch_endpoints=batch_endpoints and indexed,
+        )
         if not model.encoder._has_mamba:
             pytest.skip("Mamba CUDA dependency unavailable")
         train, full, batches = IndexedHistory.from_dataset(ds, 2, 8, "cuda")
@@ -67,6 +75,7 @@ def test_mamba_indexed_replay_and_checkpoint(tmp_path):
                       TrainConfig(device="cuda", replay_batches=indexed), preloaded_eval_graph=full)
     eager, replay = make(False), make(True)
     assert replay._replay_batches
+    assert [batch.batch_size for batch in replay.train_batches] == batch_sizes
     outputs = []
     for engine in [eager, replay]:
         torch.manual_seed(24)

@@ -1,0 +1,317 @@
+{
+  "reference_commit": "35d4db5",
+  "dataset": "tgbl-comment",
+  "device": "RTX 4080",
+  "precision": "FP32",
+  "batch_size": 200,
+  "k": 32,
+  "d_model": 64,
+  "n_layers": 2,
+  "history_features": [
+    "words",
+    "day_sin",
+    "day_cos"
+  ],
+  "mode": "indexed_replay",
+  "seed": 42,
+  "metric": "positive events per second including data supply and optimizer update",
+  "selection_threshold_ms_per_step": 0.2,
+  "reference_profile_prefix": {
+    "steps": 8,
+    "device_span_ms_per_step": 6.722,
+    "scan_fwd_ms_per_step": 1.222,
+    "scan_bwd_ms_per_step": 2.954,
+    "gpu_gap_between_graphs_ms": 0.017
+  },
+  "runs": [
+    {
+      "scope": "1M chronological prefix",
+      "batch_endpoints": false,
+      "implementation": "original model",
+      "setup_s": 3.5031810658983886,
+      "setup_peak_mib": 995.6044921875,
+      "train_events": 700000,
+      "all_events": 1000000,
+      "start_batch": 1750,
+      "windows": [
+        {
+          "steps": 1,
+          "ms_per_step": 2161.967690102756,
+          "loss": 1.9746118783950806
+        },
+        {
+          "steps": 32,
+          "ms_per_step": 8.539044283679686,
+          "loss": 0.8485499024391174
+        },
+        {
+          "steps": 96,
+          "ms_per_step": 6.584295959328301,
+          "loss": 0.6688583462188641
+        },
+        {
+          "steps": 96,
+          "ms_per_step": 6.628661770567608,
+          "loss": 0.6462323085094491
+        },
+        {
+          "steps": 96,
+          "ms_per_step": 6.5455589453146485,
+          "loss": 0.6156984018161893
+        }
+      ],
+      "first_step_s": 5.66647481918335,
+      "train_peak_mib": 1245.3203125,
+      "val": {
+        "ap": 0.9612696122480323
+      },
+      "eval_8batch_peak_mib": 1146.6572265625,
+      "peak_rss_mib": 2091.98828125,
+      "io_bytes": {
+        "read_bytes": 901120,
+        "rchar": 568559841
+      }
+    },
+    {
+      "scope": "1M chronological prefix",
+      "batch_endpoints": true,
+      "implementation": "isolated forward patch",
+      "setup_s": 3.41362157324329,
+      "setup_peak_mib": 995.6044921875,
+      "train_events": 700000,
+      "all_events": 1000000,
+      "start_batch": 1750,
+      "windows": [
+        {
+          "steps": 1,
+          "ms_per_step": 2142.1827226877213,
+          "loss": 1.9746118783950806
+        },
+        {
+          "steps": 32,
+          "ms_per_step": 8.251990468124859,
+          "loss": 0.848549909889698
+        },
+        {
+          "steps": 96,
+          "ms_per_step": 6.105454405769706,
+          "loss": 0.6688583387682835
+        },
+        {
+          "steps": 96,
+          "ms_per_step": 6.072055499923105,
+          "loss": 0.6462323054050406
+        },
+        {
+          "steps": 96,
+          "ms_per_step": 6.09450357054205,
+          "loss": 0.6156984039892753
+        }
+      ],
+      "first_step_s": 5.557067656889558,
+      "train_peak_mib": 1300.599609375,
+      "val": {
+        "ap": 0.9612696122480323
+      },
+      "eval_8batch_peak_mib": 1216.52197265625,
+      "peak_rss_mib": 2092.296875,
+      "io_bytes": {
+        "read_bytes": 0,
+        "rchar": 568561418
+      }
+    },
+    {
+      "scope": "1M chronological prefix",
+      "batch_endpoints": true,
+      "implementation": "isolated forward patch",
+      "setup_s": 3.424749027006328,
+      "setup_peak_mib": 995.6044921875,
+      "train_events": 700000,
+      "all_events": 1000000,
+      "start_batch": 1750,
+      "windows": [
+        {
+          "steps": 1,
+          "ms_per_step": 2418.5152677819133,
+          "loss": 1.9746118783950806
+        },
+        {
+          "steps": 32,
+          "ms_per_step": 7.457535160938278,
+          "loss": 0.8485498949885368
+        },
+        {
+          "steps": 96,
+          "ms_per_step": 6.117754009513495,
+          "loss": 0.668858340010047
+        },
+        {
+          "steps": 96,
+          "ms_per_step": 6.113547346709917,
+          "loss": 0.6462323081990083
+        },
+        {
+          "steps": 96,
+          "ms_per_step": 6.097827824608733,
+          "loss": 0.6156984008848667
+        }
+      ],
+      "first_step_s": 5.844597666058689,
+      "train_peak_mib": 1300.599609375,
+      "val": {
+        "ap": 0.9612696122480323
+      },
+      "eval_8batch_peak_mib": 1216.52197265625,
+      "peak_rss_mib": 2092.0,
+      "io_bytes": {
+        "read_bytes": 0,
+        "rchar": 568561319
+      }
+    },
+    {
+      "scope": "1M chronological prefix",
+      "batch_endpoints": false,
+      "implementation": "original model",
+      "setup_s": 3.324227422941476,
+      "setup_peak_mib": 995.6044921875,
+      "train_events": 700000,
+      "all_events": 1000000,
+      "start_batch": 1750,
+      "windows": [
+        {
+          "steps": 1,
+          "ms_per_step": 2149.7446107678115,
+          "loss": 1.9746118783950806
+        },
+        {
+          "steps": 32,
+          "ms_per_step": 8.287887219921686,
+          "loss": 0.8485499024391174
+        },
+        {
+          "steps": 96,
+          "ms_per_step": 6.548971927259117,
+          "loss": 0.6688583412518104
+        },
+        {
+          "steps": 96,
+          "ms_per_step": 6.600684462076363,
+          "loss": 0.6462323054050406
+        },
+        {
+          "steps": 96,
+          "ms_per_step": 6.691511802879783,
+          "loss": 0.6156984008848667
+        }
+      ],
+      "first_step_s": 5.475471801124513,
+      "train_peak_mib": 1245.3203125,
+      "val": {
+        "ap": 0.9612696122480323
+      },
+      "eval_8batch_peak_mib": 1146.6572265625,
+      "peak_rss_mib": 2092.19140625,
+      "io_bytes": {
+        "read_bytes": 0,
+        "rchar": 568559547
+      }
+    },
+    {
+      "scope": "full",
+      "batch_endpoints": false,
+      "implementation": "original model",
+      "setup_s": 105.29687487799674,
+      "setup_peak_mib": 2817.62841796875,
+      "train_events": 31020155,
+      "all_events": 44314507,
+      "start_batch": 77550,
+      "windows": [
+        {
+          "steps": 1,
+          "ms_per_step": 2178.4302829764783,
+          "loss": 2.52819561958313
+        },
+        {
+          "steps": 32,
+          "ms_per_step": 8.51934403181076,
+          "loss": 0.7746044714003801
+        },
+        {
+          "steps": 96,
+          "ms_per_step": 6.662679646979086,
+          "loss": 0.5984886353835464
+        },
+        {
+          "steps": 96,
+          "ms_per_step": 6.694724623230286,
+          "loss": 0.5724349717299143
+        },
+        {
+          "steps": 96,
+          "ms_per_step": 6.6338610389114665,
+          "loss": 0.5716440885638198
+        }
+      ],
+      "first_step_s": 107.47775102593005,
+      "train_peak_mib": 3067.34423828125,
+      "val": {
+        "ap": 0.9753532109766868
+      },
+      "eval_8batch_peak_mib": 2968.96875,
+      "peak_rss_mib": 7084.7578125,
+      "io_bytes": {
+        "read_bytes": 2985984,
+        "rchar": 4635312596
+      }
+    },
+    {
+      "scope": "full",
+      "batch_endpoints": true,
+      "implementation": "integrated model",
+      "setup_s": 109.81940571963787,
+      "setup_peak_mib": 2817.62841796875,
+      "train_events": 31020155,
+      "all_events": 44314507,
+      "start_batch": 77550,
+      "windows": [
+        {
+          "steps": 1,
+          "ms_per_step": 2203.2083328813314,
+          "loss": 2.52819561958313
+        },
+        {
+          "steps": 32,
+          "ms_per_step": 7.593451417051256,
+          "loss": 0.7746044490486383
+        },
+        {
+          "steps": 96,
+          "ms_per_step": 6.187675540180256,
+          "loss": 0.5984890203302106
+        },
+        {
+          "steps": 96,
+          "ms_per_step": 6.108632718678564,
+          "loss": 0.5724322947983941
+        },
+        {
+          "steps": 96,
+          "ms_per_step": 6.124549574451521,
+          "loss": 0.571646491686503
+        }
+      ],
+      "first_step_s": 112.02521264180541,
+      "train_peak_mib": 3122.62353515625,
+      "val": {
+        "ap": 0.9753545225581659
+      },
+      "eval_8batch_peak_mib": 3037.9296875,
+      "peak_rss_mib": 7084.50390625,
+      "io_bytes": {
+        "read_bytes": 24576,
+        "rchar": 4635312573
+      }
+    }
+  ],
+  "protocol": "1 + 32 initial steps then three consecutive 96-step measurements from the training midpoint. Prefix uses A/B/B/A with two processes per mode. Full graph uses one new process per mode. Both use the same generated data as tgbl-comment-large-4080.json."
+}
