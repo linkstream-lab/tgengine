@@ -263,8 +263,10 @@ class TestFreeDyG:
                                                        [9,9,9,9,9,9,9,9]], dtype=torch.int32), d)
             time = torch.full((B,), 100.0, dtype=torch.float64)
 
-            emb_src_a, _ = model._encode_pair(src_nbrs, dst_nbrs_a, time)
-            emb_src_b, _ = model._encode_pair(src_nbrs, dst_nbrs_b, time)
+            batch = PreparedBatch(torch.tensor([40, 41]), torch.tensor([42, 43]), torch.tensor([44, 45]),
+                                  time, src_nbrs, dst_nbrs_a, dst_nbrs_b)
+            pair = model.encode(batch)
+            emb_src_a, emb_src_b = pair.src, pair.src_for_neg
 
         # src embeddings differ because NIF changes with dst context
         assert not torch.allclose(emb_src_a, emb_src_b), \

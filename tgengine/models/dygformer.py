@@ -20,29 +20,21 @@ import torch.nn as nn
 import torch.nn.functional as F
 from torch import Tensor
 
-from tgengine.core.batch import PreparedBatch
+from tgengine.core.batch import NeighborData, PreparedBatch
+from tgengine.core.kernels import pair_frequencies
 from tgengine.core.gather_spec import GatherSpec, NeighborSpec
 from tgengine.models.base import EmbeddingBundle, ModelOutput, TemporalModel
-from tgengine.core.batch import NeighborData
+from tgengine.nn.co_neighbor import EndpointChannels
 from tgengine.nn import FixedCosineTimeEncoder, TransformerBlock
 
 PADDING_ID = -1
 
 
 class _CoOccurrenceEncoder(nn.Module):
-    """Per-neighbor co-occurrence encoder from DyGFormer Section 4.1.
+    """Project the two history frequencies at each token, including the self token."""
 
-    For each neighbor token of node a paired with node b, computes a 2-D feature:
-      [self_count, cross_count]
-    where self_count = times this neighbor appears in a's list,
-          cross_count = times this neighbor appears in b's list.
-
-    Uses O(K) scatter_add approach instead of O(K²) broadcast when K > threshold.
-    """
-
-    def __init__(self, d_out: int, num_nodes: int = 0):
+    def __init__(self, d_out: int):
         super().__init__()
-        self.num_nodes = num_nodes
         self.proj = nn.Sequential(
             nn.Linear(1, d_out),
             nn.ReLU(),
@@ -50,81 +42,10 @@ class _CoOccurrenceEncoder(nn.Module):
         )
 
     def forward(self, a_ids: Tensor, b_ids: Tensor) -> Tuple[Tensor, Tensor]:
-        """
-        Args:
-            a_ids: (B, K) neighbor IDs for side A (int32).
-            b_ids: (B, K) neighbor IDs for side B (int32).
-
-        Returns:
-            a_feat, b_feat — each (B, K, d_out) per-neighbor co-occurrence features.
-        """
-        K = a_ids.shape[1]
-        if K <= 64 or self.num_nodes == 0:
-            a_freq, b_freq = self._count_broadcast(a_ids, b_ids)
-        else:
-            a_freq, b_freq = self._count_scatter(a_ids, b_ids)
-
+        a_freq, b_freq = pair_frequencies(a_ids, b_ids)
         a_feat = self.proj(a_freq.unsqueeze(-1)).sum(dim=2)
         b_feat = self.proj(b_freq.unsqueeze(-1)).sum(dim=2)
         return a_feat, b_feat
-
-    def _count_broadcast(self, a_ids: Tensor, b_ids: Tensor) -> Tuple[Tensor, Tensor]:
-        """O(K²) broadcast — fast for small K."""
-
-        a_pad = a_ids == PADDING_ID
-        b_pad = b_ids == PADDING_ID
-
-        a_self = (a_ids.unsqueeze(1) == a_ids.unsqueeze(2)).float()
-        b_self = (b_ids.unsqueeze(1) == b_ids.unsqueeze(2)).float()
-        cross = (a_ids.unsqueeze(1) == b_ids.unsqueeze(2)).float()
-
-        a_self = a_self.masked_fill(a_pad.unsqueeze(2) | a_pad.unsqueeze(1), 0.0)
-        b_self = b_self.masked_fill(b_pad.unsqueeze(2) | b_pad.unsqueeze(1), 0.0)
-        cross = cross.masked_fill(a_pad.unsqueeze(2) | b_pad.unsqueeze(1), 0.0)
-
-        a_freq = torch.stack([a_self.sum(1), cross.sum(2)], dim=2)
-        b_freq = torch.stack([cross.sum(1), b_self.sum(1)], dim=2)
-        return a_freq, b_freq
-
-    def _count_scatter(self, a_ids: Tensor, b_ids: Tensor) -> Tuple[Tensor, Tensor]:
-        """O(K) scatter — avoids (B,K,K) tensors for large K."""
-        B, K = a_ids.shape
-        device = a_ids.device
-        N = self.num_nodes + 2  # +2: slot 0 for padding bin, slots 1..num_nodes+1 for real IDs
-
-        a_pad = a_ids == PADDING_ID
-        b_pad = b_ids == PADDING_ID
-
-        a_sh = (a_ids + 1).long()
-        b_sh = (b_ids + 1).long()
-        a_sh[a_pad] = 0
-        b_sh[b_pad] = 0
-
-        # Self counts
-        a_tab = torch.zeros(B, N, device=device)
-        a_tab.scatter_add_(1, a_sh, (~a_pad).float())
-        a_self = a_tab.gather(1, a_sh)
-        a_self[a_pad] = 0
-
-        b_tab = torch.zeros(B, N, device=device)
-        b_tab.scatter_add_(1, b_sh, (~b_pad).float())
-        b_self = b_tab.gather(1, b_sh)
-        b_self[b_pad] = 0
-
-        # Cross: scatter a-values weighted by (~b_pad), gather at b-values
-        a_cross_tab = torch.zeros(B, N, device=device)
-        a_cross_tab.scatter_add_(1, a_sh, (~b_pad).float())
-        a_cross = a_cross_tab.gather(1, b_sh)
-        a_cross[a_pad] = 0
-
-        b_cross_tab = torch.zeros(B, N, device=device)
-        b_cross_tab.scatter_add_(1, b_sh, (~a_pad).float())
-        b_cross = b_cross_tab.gather(1, a_sh)
-        b_cross[b_pad] = 0
-
-        a_freq = torch.stack([a_self, a_cross], dim=2)
-        b_freq = torch.stack([b_cross, b_self], dim=2)
-        return a_freq, b_freq
 
 
 class DyGFormer(TemporalModel):
@@ -146,6 +67,7 @@ class DyGFormer(TemporalModel):
         node_feat: optional static node feature matrix (num_nodes, d_node).
                    When provided, adds a 4th channel matching DyGLib's architecture.
                    Must be on CPU at init; moved to device automatically via register_buffer.
+        num_nodes: accepted for compatibility with configs using the former dense count tables.
     """
 
     def __init__(
@@ -181,7 +103,7 @@ class DyGFormer(TemporalModel):
 
         # Fixed cosine time encoding matches DyGLib exactly (1/10^linspace(0,9,d))
         self.time_enc = FixedCosineTimeEncoder(d_time)
-        self.co_enc = _CoOccurrenceEncoder(d_channel, num_nodes=num_nodes)
+        self.co_enc = _CoOccurrenceEncoder(d_channel)
 
         # Channel projections (patch_size tokens concatenated → d_channel)
         self.proj_edge = nn.Linear(patch_size * d_edge, d_channel)
@@ -213,113 +135,46 @@ class DyGFormer(TemporalModel):
         )
 
     def encode(self, batch: PreparedBatch) -> EmbeddingBundle:
-        src, dst = self._encode_pair(
-            batch.src_neighbors, batch.dst_neighbors, batch.time,
-            batch.src, batch.dst,
-        )
-        neg_src_nbrs = batch.neg_src_neighbors if batch.neg_src_neighbors is not None else batch.src_neighbors
-        neg_src_ids = batch.neg_src if batch.neg_src is not None else batch.src
-        src_for_neg, neg = self._encode_pair(
-            neg_src_nbrs, batch.neg_neighbors, batch.time,
-            neg_src_ids, batch.neg,
-        )
+        left = self._endpoint(batch.src_neighbors, batch.time, batch.src)
+        right = self._endpoint(batch.dst_neighbors, batch.time, batch.dst)
+        src, dst = self._encode_pair(left, right)
+        neg_left = left
+        if batch.neg_src is not None or batch.neg_src_neighbors is not None:
+            neg_left = self._endpoint(
+                batch.src_neighbors if batch.neg_src_neighbors is None else batch.neg_src_neighbors,
+                batch.time, batch.src if batch.neg_src is None else batch.neg_src,
+            )
+        neg_right = self._endpoint(batch.neg_neighbors, batch.time, batch.neg)
+        src_for_neg, neg = self._encode_pair(neg_left, neg_right)
         return EmbeddingBundle(src=src, dst=dst, neg=neg, src_for_neg=src_for_neg)
 
     def forward(self, batch: PreparedBatch) -> ModelOutput:
-        # Positive: encode (src, dst) jointly
-        src_emb, dst_emb = self._encode_pair(
-            batch.src_neighbors, batch.dst_neighbors, batch.time,
-            batch.src, batch.dst,
-        )
-        # Negative: encode (neg_src, neg) jointly — uses random src when available
-        neg_src_nbrs = batch.neg_src_neighbors if batch.neg_src_neighbors is not None else batch.src_neighbors
-        neg_src_ids = batch.neg_src if batch.neg_src is not None else batch.src
-        src_emb_neg, neg_emb = self._encode_pair(
-            neg_src_nbrs, batch.neg_neighbors, batch.time,
-            neg_src_ids, batch.neg,
-        )
-
-        pos_score = self.decoder(torch.cat([src_emb, dst_emb], dim=-1)).squeeze(-1)
-        neg_score = self.decoder(torch.cat([src_emb_neg, neg_emb], dim=-1)).squeeze(-1)
+        pair = self.encode(batch)
+        pos_score = self.decoder(torch.cat([pair.src, pair.dst], dim=-1)).squeeze(-1)
+        neg_score = self.decoder(torch.cat([pair.src_for_neg, pair.neg], dim=-1)).squeeze(-1)
 
         loss = F.binary_cross_entropy_with_logits(pos_score, torch.ones_like(pos_score))
         loss = loss + F.binary_cross_entropy_with_logits(neg_score, torch.zeros_like(neg_score))
         return ModelOutput(loss=loss, pos_score=pos_score, neg_score=neg_score)
 
-    # --- pair encoder ---
-
-    def _encode_pair(
-        self, a_nbrs: NeighborData, b_nbrs: NeighborData, time: Tensor,
-        a_ids: Tensor, b_ids: Tensor,
-    ) -> Tuple[Tensor, Tensor]:
-        """Encode a (node-a, node-b) pair jointly.
-
-        Self-token is integrated into the neighbor sequence at position 0
-        BEFORE patching, matching DyGLib's architecture exactly.
-        """
-        B, K, dev = a_nbrs.edge_feats.shape[0], self.K, a_nbrs.edge_feats.device
-
-        # ---- 1. Full neighbor-id sequences (self at position 0) ----
-        a_nbr_ids = a_nbrs.neighbor_ids.long()   # (B, K), -1 for padding
-        b_nbr_ids = b_nbrs.neighbor_ids.long()
-        a_full_ids = torch.cat([a_ids.long().unsqueeze(1), a_nbr_ids], dim=1)  # (B, 1+K)
-        b_full_ids = torch.cat([b_ids.long().unsqueeze(1), b_nbr_ids], dim=1)
-
-        # Full mask: self at position 0 always valid
-        ones = torch.ones(B, 1, dtype=torch.bool, device=dev)
-        a_mask = torch.cat([ones, a_nbrs.mask], dim=1)    # (B, 1+K)
-        b_mask = torch.cat([ones, b_nbrs.mask], dim=1)
-
-        # ---- 2. Time channel (dt=0 for self) ----
-        a_dt = time.unsqueeze(1).float() - a_nbrs.timestamps.float()   # (B, K)
-        b_dt = time.unsqueeze(1).float() - b_nbrs.timestamps.float()
-        a_time_nbr = self.time_enc(a_dt)   # (B, K, d_time)
-        b_time_nbr = self.time_enc(b_dt)
-        a_time_nbr = a_time_nbr.masked_fill(~a_nbrs.mask.unsqueeze(-1), 0.0)
-        b_time_nbr = b_time_nbr.masked_fill(~b_nbrs.mask.unsqueeze(-1), 0.0)
-        t0 = self.time_enc(torch.zeros(B, 1, device=dev))              # (B, 1, d_time)
-        a_time = torch.cat([t0, a_time_nbr], dim=1)                    # (B, 1+K, d_time)
-        b_time = torch.cat([t0, b_time_nbr], dim=1)
-
-        # ---- 3. Edge channel (zeros for self, no edge to self) ----
-        d_edge = a_nbrs.edge_feats.shape[-1]
-        a_edge = torch.cat([
-            torch.zeros(B, 1, d_edge, device=dev), a_nbrs.edge_feats,
-        ], dim=1)   # (B, 1+K, d_edge)
-        b_edge = torch.cat([
-            torch.zeros(B, 1, d_edge, device=dev), b_nbrs.edge_feats,
-        ], dim=1)
-
-        # ---- 4. Co-occurrence (self participates in counting) ----
-        a_co, b_co = self.co_enc(a_full_ids, b_full_ids)   # (B, 1+K, d_ch)
-
-        # ---- 5. Node features channel (optional) ----
-        a_node = b_node = None
+    def _endpoint(self, history: NeighborData, time: Tensor, node: Tensor) -> EndpointChannels:
+        ids = torch.cat((node[:, None], history.neighbor_ids), dim=1)
+        dt = time[:, None].float() - history.timestamps.float()
+        encoded = self.time_enc(dt).masked_fill(~history.mask.unsqueeze(-1), 0.0)
+        self_time = self.time_enc(torch.zeros_like(time[:, None], dtype=torch.float32))
+        times = torch.cat((self_time, encoded), dim=1)
+        edges = F.pad(history.edge_feats, (0, 0, 1, 0))
+        edge = self.proj_edge(self._patchify(edges))
+        temporal = self.proj_time(self._patchify(times))
+        node_features = None
         if self.node_feat is not None:
-            a_node = self.node_feat[a_full_ids.clamp(min=0)]
-            b_node = self.node_feat[b_full_ids.clamp(min=0)]
+            node_features = self.proj_node(self._patchify(self.node_feat[ids.long().clamp_min(0)]))
+        return EndpointChannels(ids, edge, temporal, node_features)
 
-        # ---- 6. Pad to patch_size divisibility ----
-        S = 1 + K   # sequence length before padding
-        if S % self.patch_size != 0:
-            pad = self.patch_size - S % self.patch_size
-            a_edge = F.pad(a_edge, (0, 0, 0, pad))
-            b_edge = F.pad(b_edge, (0, 0, 0, pad))
-            a_time = F.pad(a_time, (0, 0, 0, pad))
-            b_time = F.pad(b_time, (0, 0, 0, pad))
-            a_co = F.pad(a_co, (0, 0, 0, pad))
-            b_co = F.pad(b_co, (0, 0, 0, pad))
-            a_mask = F.pad(a_mask, (0, pad), value=False)
-            b_mask = F.pad(b_mask, (0, pad), value=False)
-            if a_node is not None:
-                a_node = F.pad(a_node, (0, 0, 0, pad))
-                b_node = F.pad(b_node, (0, 0, 0, pad))
-
-        # ---- 7. Patchify + project each channel ----
-        a_tok = self._build_token(a_edge, a_time, a_co, a_node)  # (B, n_patches, d_joint)
-        b_tok = self._build_token(b_edge, b_time, b_co, b_node)
-
-        # ---- 8. Joint src+dst transformer ----
+    def _encode_pair(self, left: EndpointChannels, right: EndpointChannels) -> Tuple[Tensor, Tensor]:
+        a_co, b_co = self.co_enc(left.ids, right.ids)
+        a_tok = left.with_interaction(self.proj_co(self._patchify(a_co)))
+        b_tok = right.with_interaction(self.proj_co(self._patchify(b_co)))
         n_patches = a_tok.shape[1]
         joint = torch.cat([a_tok, b_tok], dim=1)   # (B, 2*n_patches, d_joint)
         for layer in self.layers:
@@ -334,33 +189,12 @@ class DyGFormer(TemporalModel):
 
         return self.out_proj(a_emb), self.out_proj(b_emb)
 
-    def _build_token(
-        self, edge_feats: Tensor, time_feats: Tensor, co_feats: Tensor,
-        node_feats: Optional[Tensor] = None,
-    ) -> Tensor:
-        """Build (B, n_patches, n_channels*d_channel) patch tokens."""
-        # Patchify each channel: (B, K, d) → (B, n_patches, P*d)
-        e_p = self._patchify(edge_feats)   # (B, n_patches, P*d_edge)
-        t_p = self._patchify(time_feats)   # (B, n_patches, P*d_time)
-        c_p = self._patchify(co_feats)     # (B, n_patches, P*d_channel)
-
-        # Project each channel to d_channel
-        e_emb = self.proj_edge(e_p)    # (B, n_patches, d_channel)
-        t_emb = self.proj_time(t_p)
-        c_emb = self.proj_co(c_p)
-
-        channels = [e_emb, t_emb, c_emb]
-        if node_feats is not None and self.proj_node is not None:
-            n_p = self._patchify(node_feats)   # (B, n_patches, P*d_node)
-            channels.append(self.proj_node(n_p))
-
-        # Concatenate channels: (B, n_patches, n_channels*d_channel)
-        return torch.cat(channels, dim=-1)
-
     def _patchify(self, x: Tensor) -> Tensor:
-        """(B, S, d) → (B, S//patch_size, patch_size*d)."""
-        B, S, d = x.shape
-        return x.reshape(B, S // self.patch_size, self.patch_size * d)
+        batch, length, width = x.shape
+        pad = -length % self.patch_size
+        if pad:
+            x = F.pad(x, (0, 0, 0, pad))
+        return x.reshape(batch, (length + pad) // self.patch_size, self.patch_size * width)
 
     @property
     def supports_independent_encode(self) -> bool:

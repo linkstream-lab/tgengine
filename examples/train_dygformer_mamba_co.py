@@ -1,12 +1,4 @@
-"""DyGFormer-Mamba with CUDA co-occurrence kernel on 3090.
-
-Architecture: DyGFormer (patch encoding + co-occurrence channel) with backbone
-swapped TransformerBlock -> MambaBlock (3 layers). Co-occurrence computed via
-cuda_co_occurrence_freq (our CUDA kernel) instead of in-model Python.
-
-Runs 1 epoch on uci + wikipedia, both on RTX 3090 (CUDA_VISIBLE_DEVICES=1/2/3).
-Reports per-epoch wall time + peak GPU mem.
-"""
+"""DyGFormer with a Mamba backbone and shared temporal co-occurrence counting."""
 import argparse
 import time
 
@@ -15,9 +7,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 from torch import Tensor
 
-from tgengine.core import kernels as _kernels
-from tgengine.core.kernels import cuda_co_occurrence_freq
-from tgengine.models.dygformer import DyGFormer, _CoOccurrenceEncoder, PADDING_ID
+from tgengine.models.dygformer import DyGFormer
 
 try:
     from mamba_ssm.ops.selective_scan_interface import selective_scan_fn as _ssm_fn
@@ -25,20 +15,6 @@ try:
 except Exception:
     _ssm_fn = None
     _HAS_FAST = False
-
-
-class _CudaCoOccurrenceEncoder(_CoOccurrenceEncoder):
-    """Co-occurrence encoder using our cuda_co_occurrence_freq kernel."""
-
-    def forward(self, a_ids: Tensor, b_ids: Tensor):
-        if _kernels.HAS_CUDA_EXT and a_ids.is_cuda and a_ids.dtype == torch.int32:
-            a_f32 = a_ids.to(torch.int32)
-            b_f32 = b_ids.to(torch.int32)
-            a_freq, b_freq = cuda_co_occurrence_freq(a_f32, b_f32)  # (B,K,2)
-            a_feat = self.proj(a_freq).sum(dim=2)
-            b_feat = self.proj(b_freq).sum(dim=2)
-            return a_feat, b_feat
-        return super().forward(a_ids, b_ids)
 
 
 class _SelectiveSSM(nn.Module):
@@ -110,7 +86,6 @@ class DyGFormerMambaCo(DyGFormer):
         super().__init__(n_layers=n_layers, **kwargs)
         d_joint = self.n_channels * self.d_channel
         self.layers = nn.ModuleList([MambaBlock(d_joint) for _ in range(n_layers)])
-        self.co_enc = _CudaCoOccurrenceEncoder(self.d_channel, num_nodes=self.co_enc.num_nodes)
 
 
 def main():
@@ -132,7 +107,6 @@ def main():
     from tgengine.utils import seed_everything
 
     seed_everything(0)
-    _kernels._ensure_cuda_ext()
     ds = load_dataset(args.dataset, args.data_root)
     print(f"[{args.dataset}] {ds.num_edges:,} edges  {ds.num_nodes:,} nodes  d_edge={ds.edge_feat_dim}")
 
@@ -147,7 +121,7 @@ def main():
         node_feat=ds.node_feat, num_nodes=ds.num_nodes,
     ).to(args.device)
     print(f"params={sum(p.numel() for p in model.parameters()):,}  "
-          f"backbone=Mamba×{args.n_layers}  K={args.K}  co_occurrence=CUDA({_kernels.HAS_CUDA_EXT})  "
+          f"backbone=Mamba×{args.n_layers}  K={args.K}  "
           f"ssm_fast={_HAS_FAST}")
     print(f"GPU: {torch.cuda.get_device_name(0)}")
 

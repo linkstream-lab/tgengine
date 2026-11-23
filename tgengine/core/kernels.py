@@ -232,3 +232,56 @@ def triton_temporal_recent_k(
     features = (nbr_feats[indices].masked_fill(~mask.unsqueeze(-1), 0.0) if width
                 else nbr_feats.new_empty((n, k, 0)))
     return ids, times, features, mask
+
+
+if HAS_TRITON:
+    @triton.jit
+    def _pair_frequency_kernel(a, b, a_out, b_out, K: tl.constexpr, BLOCK: tl.constexpr,
+                               ROWS: tl.constexpr):
+        row = tl.program_id(0).to(tl.int64) * K
+        cols = tl.arange(0, BLOCK)
+        positions = tl.program_id(1) * ROWS + tl.arange(0, ROWS)
+        a_keys = tl.load(a + row + positions, positions < K, other=-1)
+        b_keys = tl.load(b + row + positions, positions < K, other=-1)
+        a_values = tl.load(a + row + cols, cols < K, other=-1)
+        b_values = tl.load(b + row + cols, cols < K, other=-1)
+        output = 2 * (row + positions)
+        a_in_a = tl.sum((a_keys[:, None] == a_values[None, :]).to(tl.int32), 1)
+        a_in_b = tl.sum((a_keys[:, None] == b_values[None, :]).to(tl.int32), 1)
+        b_in_a = tl.sum((b_keys[:, None] == a_values[None, :]).to(tl.int32), 1)
+        b_in_b = tl.sum((b_keys[:, None] == b_values[None, :]).to(tl.int32), 1)
+        tl.store(a_out + output, tl.where(a_keys == -1, 0, a_in_a), positions < K)
+        tl.store(a_out + output + 1, tl.where(a_keys == -1, 0, a_in_b), positions < K)
+        tl.store(b_out + output, tl.where(b_keys == -1, 0, b_in_a), positions < K)
+        tl.store(b_out + output + 1, tl.where(b_keys == -1, 0, b_in_b), positions < K)
+
+
+def pair_frequencies(a: Tensor, b: Tensor) -> tuple[Tensor, Tensor]:
+    """For each token return its frequencies in (left history, right history). Padding is -1."""
+    if a.ndim != 2 or b.ndim != 2 or a.size(0) != b.size(0) or a.device != b.device:
+        raise ValueError("Expected two ID matrices with matching batch size and device")
+    k = a.size(1)
+    if (a.is_cuda and a.shape == b.shape and a.size(0) and 0 < k <= 512
+            and not torch._dynamo.is_compiling()):
+        with torch.cuda.device(a.device):
+            if (HAS_CUDA_EXT and hasattr(_cuda_ext, "co_occurrence_freq")
+                    and a.dtype == b.dtype == torch.int32 and torch.cuda.current_stream().cuda_stream == 0):
+                return cuda_co_occurrence_freq(a, b)
+            if HAS_TRITON:
+                left = a.new_empty((*a.shape, 2), dtype=torch.float32)
+                right = torch.empty_like(left)
+                _pair_frequency_kernel[(a.size(0), triton.cdiv(k, 8))](
+                    a.contiguous(), b.contiguous(), left, right, k, triton.next_power_of_2(k), 8,
+                )
+                return left, right
+
+    a_sorted = a.sort(dim=1).values
+    b_sorted = b.sort(dim=1).values
+
+    def frequencies(ids):
+        keys = ids.contiguous()
+        left = torch.searchsorted(a_sorted, keys, right=True) - torch.searchsorted(a_sorted, keys)
+        right = torch.searchsorted(b_sorted, keys, right=True) - torch.searchsorted(b_sorted, keys)
+        return torch.stack((left, right), dim=-1).float().masked_fill_((keys == -1).unsqueeze(-1), 0)
+
+    return frequencies(a), frequencies(b)

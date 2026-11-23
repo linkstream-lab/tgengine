@@ -1,8 +1,25 @@
 from __future__ import annotations
 
+from typing import NamedTuple
+
 import torch
 import torch.nn as nn
 from torch import Tensor
+
+
+class EndpointChannels(NamedTuple):
+    """Projected channels for one endpoint of a pair in the current forward pass."""
+
+    ids: Tensor
+    edge: Tensor
+    time: Tensor
+    node: Tensor | None
+
+    def with_interaction(self, interaction: Tensor) -> Tensor:
+        channels = [self.edge, self.time, interaction]
+        if self.node is not None:
+            channels.append(self.node)
+        return torch.cat(channels, dim=-1)
 
 
 class CoNeighborEncoder(nn.Module):

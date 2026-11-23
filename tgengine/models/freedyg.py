@@ -23,8 +23,10 @@ import torch.nn.functional as F
 from torch import Tensor
 
 from tgengine.core.batch import NeighborData, PreparedBatch
+from tgengine.core.kernels import pair_frequencies
 from tgengine.core.gather_spec import GatherSpec, NeighborSpec
 from tgengine.models.base import EmbeddingBundle, ModelOutput, TemporalModel
+from tgengine.nn.co_neighbor import EndpointChannels
 from tgengine.nn import FixedCosineTimeEncoder, MergeDecoder
 from tgengine.nn.mlp_mixer import FreeDyGMixerLayer
 
@@ -32,14 +34,7 @@ PADDING_ID = -1
 
 
 class _NIFEncoder(nn.Module):
-    """Per-neighbor co-occurrence (NIF) encoder for FreeDyG.
-
-    Vectorized equivalent of FreeDyG's NIFEncoder (removes Python loop).
-    For each token in a, computes [self_count, cross_count]:
-      self_count  = times this token appears in a's neighbor list
-      cross_count = times this token appears in b's neighbor list
-    The 2-D feature is then projected to d_out via a shared MLP.
-    """
+    """Encode FreeDyG interaction frequencies with its direct-endpoint adjustment."""
 
     def __init__(self, d_out: int):
         super().__init__()
@@ -50,41 +45,17 @@ class _NIFEncoder(nn.Module):
             nn.Linear(d_out, d_out),
         )
 
-    def forward(self, a_ids: Tensor, b_ids: Tensor, a_mask: Tensor, b_mask: Tensor) -> Tuple[Tensor, Tensor]:
-        """
-        Args:
-            a_ids, b_ids: (B, K) neighbor IDs (int32).
-            a_mask, b_mask: (B, K) valid positions.
-
-        Returns:
-            a_feat, b_feat — each (B, K, d_out).
-        """
-        a_pad, b_pad = a_ids == PADDING_ID, b_ids == PADDING_ID
-
-        a_self = (a_ids.unsqueeze(1) == a_ids.unsqueeze(2)).float()   # (B, K, K)
-        b_self = (b_ids.unsqueeze(1) == b_ids.unsqueeze(2)).float()
-        cross  = (a_ids.unsqueeze(1) == b_ids.unsqueeze(2)).float()   # (B, K, K)
-
-        a_self = a_self.masked_fill(a_pad.unsqueeze(2) | a_pad.unsqueeze(1), 0.0)
-        b_self = b_self.masked_fill(b_pad.unsqueeze(2) | b_pad.unsqueeze(1), 0.0)
-        cross  = cross.masked_fill(a_pad.unsqueeze(2)  | b_pad.unsqueeze(1), 0.0)
-
-        # (B, K, 2): [self_count, cross_count]
-        # a_freq[b,i] = [count of a[b,i] in a, count of a[b,i] in b]
-        # b_freq[b,j] = [count of b[b,j] in a, count of b[b,j] in b]
-        # cross.sum(2)[b,i] = count of b positions matching a[b,i]
-        # cross.sum(1)[b,j] = count of a positions matching b[b,j]
-        a_freq = torch.stack([a_self.sum(1), cross.sum(2)], dim=2)
-        b_freq = torch.stack([cross.sum(1), b_self.sum(1)], dim=2)
-
-        # project each scalar → d_out, sum over the 2 scalars
-        a_feat = self.proj(a_freq.unsqueeze(-1)).sum(dim=2)            # (B, K, d_out)
-        b_feat = self.proj(b_freq.unsqueeze(-1)).sum(dim=2)
-
-        # zero out padding positions
-        a_feat = a_feat.masked_fill(a_pad.unsqueeze(-1), 0.0)
-        b_feat = b_feat.masked_fill(b_pad.unsqueeze(-1), 0.0)
-        return a_feat, b_feat
+    def forward(self, a_ids: Tensor, b_ids: Tensor, src: Tensor, dst: Tensor) -> Tuple[Tensor, Tensor]:
+        a, b = pair_frequencies(a_ids, b_ids)
+        # FreeDyG copies the opposite endpoint's observed frequency into both maps.
+        # For a self-loop the source-map update happens first and the right history wins if present.
+        direct_a = (a_ids == dst[:, None]) & ((src != dst)[:, None] | (a[..., 1] == 0))
+        a[..., 1] = torch.where(direct_a, a[..., 0], a[..., 1])
+        b[..., 0] = torch.where(b_ids == src[:, None], b[..., 1], b[..., 0])
+        a_feat = self.proj(a.unsqueeze(-1)).sum(dim=2)
+        b_feat = self.proj(b.unsqueeze(-1)).sum(dim=2)
+        return (a_feat.masked_fill((a_ids == PADDING_ID).unsqueeze(-1), 0.0),
+                b_feat.masked_fill((b_ids == PADDING_ID).unsqueeze(-1), 0.0))
 
 
 class FreeDyG(TemporalModel):
@@ -160,70 +131,35 @@ class FreeDyG(TemporalModel):
         self.decoder = MergeDecoder(d_model)
 
     def encode(self, batch: PreparedBatch) -> EmbeddingBundle:
-        src, dst = self._encode_pair(
-            batch.src_neighbors, batch.dst_neighbors, batch.time
-        )
-        src_for_neg, neg = self._encode_pair(
-            batch.src_neighbors, batch.neg_neighbors, batch.time
-        )
+        left = self._endpoint(batch.src_neighbors, batch.time)
+        right = self._endpoint(batch.dst_neighbors, batch.time)
+        src, dst = self._encode_pair(left, right, batch.src, batch.dst)
+        neg_left = left if batch.neg_src_neighbors is None else self._endpoint(batch.neg_src_neighbors, batch.time)
+        neg_src_id = batch.src if batch.neg_src is None else batch.neg_src
+        neg_right = self._endpoint(batch.neg_neighbors, batch.time)
+        src_for_neg, neg = self._encode_pair(neg_left, neg_right, neg_src_id, batch.neg)
         return EmbeddingBundle(src=src, dst=dst, neg=neg, src_for_neg=src_for_neg)
 
     def forward(self, batch: PreparedBatch) -> ModelOutput:
-        # Positive pass: (src, dst) pair
-        src_emb, dst_emb = self._encode_pair(
-            batch.src_neighbors, batch.dst_neighbors, batch.time
-        )
-        # Negative pass: (src, neg) pair — src re-encoded in neg context
-        src_emb_neg, neg_emb = self._encode_pair(
-            batch.src_neighbors, batch.neg_neighbors, batch.time
-        )
-
-        pos_score = self.decoder(src_emb, dst_emb)
-        neg_score = self.decoder(src_emb_neg, neg_emb)
+        pair = self.encode(batch)
+        pos_score = self.decoder(pair.src, pair.dst)
+        neg_score = self.decoder(pair.src_for_neg, pair.neg)
         loss = F.binary_cross_entropy_with_logits(pos_score, torch.ones_like(pos_score))
         loss = loss + F.binary_cross_entropy_with_logits(neg_score, torch.zeros_like(neg_score))
         return ModelOutput(loss=loss, pos_score=pos_score, neg_score=neg_score)
 
-    def _encode_pair(
-        self, a_nbrs: NeighborData, b_nbrs: NeighborData, time: Tensor
-    ) -> Tuple[Tensor, Tensor]:
-        """Encode a (a, b) pair. Returns (a_emb, b_emb) each (B, d_model)."""
-        a_ids = a_nbrs.neighbor_ids.long()
-        b_ids = b_nbrs.neighbor_ids.long()
+    def _endpoint(self, history: NeighborData, time: Tensor) -> EndpointChannels:
+        dt = time[:, None].float() - history.timestamps.float()
+        encoded = self.time_enc(dt).masked_fill(~history.mask.unsqueeze(-1), 0.0)
+        edge = self.proj_edge(history.edge_feats)
+        temporal = self.proj_time(encoded)
+        node = self.proj_node(self._lookup_node_feat(history.neighbor_ids)) if self._has_node_feat else None
+        return EndpointChannels(history.neighbor_ids, edge, temporal, node)
 
-        # Time features
-        a_dt = time.unsqueeze(1).float() - a_nbrs.timestamps.float()
-        b_dt = time.unsqueeze(1).float() - b_nbrs.timestamps.float()
-        a_t = self.time_enc(a_dt)   # (B, K, d_time)
-        b_t = self.time_enc(b_dt)
-
-        # Zero out time features for padding positions (DyGLib semantics)
-        a_t = a_t.masked_fill(~a_nbrs.mask.unsqueeze(-1), 0.0)
-        b_t = b_t.masked_fill(~b_nbrs.mask.unsqueeze(-1), 0.0)
-
-        # NIF features (vectorized co-occurrence)
-        a_nif, b_nif = self.nif_enc(a_nbrs.neighbor_ids, b_nbrs.neighbor_ids,
-                                    a_nbrs.mask, b_nbrs.mask)   # (B, K, d_nif)
-
-        # Per-channel projections → (B, K, d_edge)
-        a_feats = [self.proj_edge(a_nbrs.edge_feats),
-                   self.proj_time(a_t),
-                   self.proj_nif(a_nif)]
-        b_feats = [self.proj_edge(b_nbrs.edge_feats),
-                   self.proj_time(b_t),
-                   self.proj_nif(b_nif)]
-
-        if self._has_node_feat:
-            a_node = self._lookup_node_feat(a_nbrs.neighbor_ids)  # (B, K, d_node)
-            b_node = self._lookup_node_feat(b_nbrs.neighbor_ids)
-            a_feats.append(self.proj_node(a_node))
-            b_feats.append(self.proj_node(b_node))
-
-        # Concatenate and reduce: (B, K, n*d_edge) → (B, K, d_edge)
-        a_combined = self.reduce(torch.cat(a_feats, dim=-1))
-        b_combined = self.reduce(torch.cat(b_feats, dim=-1))
-
-        # MLP-Mixer layers
+    def _encode_pair(self, left: EndpointChannels, right: EndpointChannels, src: Tensor, dst: Tensor) -> Tuple[Tensor, Tensor]:
+        a_nif, b_nif = self.nif_enc(left.ids, right.ids, src, dst)
+        a_combined = self.reduce(left.with_interaction(self.proj_nif(a_nif)))
+        b_combined = self.reduce(right.with_interaction(self.proj_nif(b_nif)))
         for mixer in self.mixers:
             a_combined = mixer(a_combined)
             b_combined = mixer(b_combined)
