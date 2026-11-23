@@ -117,6 +117,8 @@ class TemporalModel(nn.Module, ABC):
     """
 
     supports_batch_replay: bool = False
+    supports_compact_edge_features: bool = False
+    compact_edge_width: int | None = None
     uses_raw_features: bool = True
     gather_spec: GatherSpec = GatherSpec()
 

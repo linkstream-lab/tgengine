@@ -2,14 +2,14 @@ data:
   dataset: tgbl-comment
   root: datasets
   edge_columns: [words, day_sin, day_cos]
+  compact_edge_features: true
 
 model:
   name: dygmamba
   d_model: 64
   n_layers: 2
-  K: 32
+  K: 128
   batch_endpoints: true
-  short_scan: true
 
 training:
   batch_size: 200

@@ -15,11 +15,13 @@ from tgengine.core.batch import PreparedBatch
 from tgengine.core.gather_spec import GatherSpec, NeighborSpec
 from tgengine.models.base import EmbeddingBundle, ModelOutput, TemporalModel
 from tgengine.nn import BilinearDecoder, MambaSeqEncoder, Time2Vec
+from tgengine.nn.edge_time_projection import project_edge_time
 
 
 class DyGMamba(TemporalModel):
     """Mamba-based temporal graph model for link prediction."""
 
+    supports_compact_edge_features = True
     gather_spec = GatherSpec(
         neighbors=NeighborSpec(k=32, strategy="recency"),
         co_occurrence=False,
@@ -82,7 +84,7 @@ class DyGMamba(TemporalModel):
     def _encode_history(self, timestamps, edge_feats, mask, query_times):
         dt = query_times.unsqueeze(1) - timestamps
         time_feat = self.time_enc(dt)
-        seq = self.feat_proj(torch.cat([edge_feats, time_feat], dim=-1))
+        seq = project_edge_time(self.feat_proj, edge_feats, time_feat, self.compact_edge_width)
         return self.encoder(seq, mask)
 
     @property

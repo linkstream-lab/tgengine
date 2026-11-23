@@ -1,5 +1,24 @@
 # TGEngine Framework Performance Report
 
+## K=128 和 K=256 的特征搬运与输入投影（2026-11-23）
+
+在 tgbl-comment 完整的 44,314,507 条事件上，对每个源、目标和负目标分别查询 K 个历史位置。两侧均用 RTX 4080、FP32、两层 DyGMamba、d_model=64、batch size 200、同一共享索引、端点合批、原生 Mamba 和 CUDA Graph 重放。唯一的训练路径差异是三列历史特征如何进入投影层。[工作负载](../configs/dygmamba/tgbl-comment.yaml) · [各进程的原始窗口、验证 AP 与显存](../benchmarks/results/tgbl-comment-long-history-4080.json)
+
+| 每端点历史长度 | 补齐 → 紧凑，ms/训练步 | 正事件/s | 吞吐变化 | 训练峰值 MiB |
+|---|---:|---:|---:|---:|
+| 128 | 9.776 → 9.195 | 20,458 → 21,750 | +6.3% | 3,241 → 3,141 |
+| 256 | 19.008 → 17.454 | 10,522 → 11,459 | +8.9% | 4,029 → 3,833 |
+
+旧路径将三个实际属性补齐到 172 列，再拼接时间编码并投影。新路径把三个属性直接送入投影，时间编码对应的权重仍取自原来的列位置。两种布局的完整权重与优化器形状相同。K=256 的一个批次有 153,600 个历史位置，每份补齐张量的零后缀就占 99.0 MiB。全图训练峰值实测少用 196.6 MiB。训练仍在线按截止时间采样。有效特征已经填满模型输入宽度时，可省的零列数为零。
+
+每个配置在独立进程从训练分段中点起步，先运行 1 步和 32 步，再连续计三个 96 步窗口。表中取窗口中位数，含批次供给、负采样、前向、反向与 Adam 更新。全图每侧取一个进程，八批随机负例验证 AP 在 K=128 的两侧均约 0.97211，K=256 均约 0.97010。整轮耗时和长期收敛另需测量。复现时，复制本节配置，分别设置 `model.K` 和 `data.compact_edge_features`，对每份配置运行 `scripts/run_mamba.sh benchmarks/speed/bench_large_graph.py CONFIG --data-root "$DATA_ROOT" --mode replay`。[等价性测试](../tests/test_compact_edge_features.py)
+
+**跨模型对照。** 在百万事件前缀上，DyGMamba 开启紧凑特征后，K=128 为 9.872 → 9.093 ms/步，K=256 为 18.913 → 17.473 ms/步。换用 GraphMixer，在 K=128、同一批大小和数据上为 26.488 → 25.892 ms/步（+2.3% 吞吐），训练峰值由 2,366 降到 2,266 MiB。两种模型共用采样与投影实现，整体收益取决于各自其余训练计算。其他模型继续使用原有输入布局。
+
+**调度与计算的占比随 K 改变。** 在同一百万事件前缀、补齐布局上，单独开关 CUDA Graph，K=128 的完整训练步从 11.637 降至 9.872 ms，K=256 从 19.194 降至 18.913 ms。各模式一个进程，K=256 的小幅差异需要重复运行才能判断稳定性。Nsight Systems 关联 K=128 的八次重放，每步 selective scan 反向累计 3.115 ms，GEMM 累计 2.935 ms，scan 前向累计 0.838 ms。对两层实际输入单独测试自定义长序列前向内核，在 K=128、256 均慢于原生前向，因此长序列配置使用原生实现。
+
+![K=128 的八个重放训练步按内核分组的平均耗时和第五步的 GPU 执行时间线](../benchmarks/results/tgbl-comment-k128-kernels-4080.png)
+
 ## 短序列 Mamba 与大图索引（2026-11-23）
 
 RTX 4080，tgbl-comment 完整 44,314,507 条事件，三列历史特征。所有行都启用端点合批与 CUDA Graph 重放，使用相同的 FP32 DyGMamba、K=32、batch size 200、随机负样本、初始权重和批次顺序。对训练分段中点的连续窗口测量实际供给、前向、反向及 Adam 更新。[逐窗口指标和算子对照](../benchmarks/results/tgbl-comment-short-scan-4080.json)
@@ -16,11 +35,11 @@ RTX 4080，tgbl-comment 完整 44,314,507 条事件，三列历史特征。所�
 
 **计算收益。** 在端点合批后的百万事件前缀上，Nsight Systems 记录了八个稳定批次。新 Triton 内核对长度 32 的扫描执行并行前缀计算，同时生成门控输出与反向所需状态。每步两层 scan 的前向设备时间之和从 **1.207 降到 0.440 ms**，供应商反向为 2.954 → 2.943 ms。把层拆开但仍用供应商 scan 的单独对照为 6.042 ms/步，再换 Triton 前向后为 5.391 ms/步。前向替换和拆层的收益以实际整步对照为准。
 
-**适用范围。** `model.short_scan` 默认关闭，tgbl-comment 示例开启。当前专用路径支持 Mamba v1 的 CUDA FP32 训练，序列长度 32、隐藏维度 64、内部通道 128、状态维度 16、卷积宽度与时间步投影秩均为 4。反向复用 mamba-ssm 2.3.2.post1 的 CUDA 扩展；依赖或形状不适用、AMP、评估及推理时使用原路径。参数名和检查点布局沿用原模型。GPU 回归核对三个 scan 输出、输入与参数梯度、Adam 状态、层 hooks 及非连续参数，数值容差为 rtol=2×10⁻⁴、atol=2×10⁻⁵。[实现](../tgengine/nn/short_scan.py) · [测试](../tests/test_short_scan.py)
+**适用范围。** `model.short_scan` 默认关闭。提交 `39a2bdc` 的 K=32 示例开启此选项。当前专用路径支持 Mamba v1 的 CUDA FP32 训练，序列长度 32、隐藏维度 64、内部通道 128、状态维度 16、卷积宽度与时间步投影秩均为 4。反向复用 mamba-ssm 2.3.2.post1 的 CUDA 扩展；依赖或形状不适用、AMP、评估及推理时使用原路径。参数名和检查点布局沿用原模型。GPU 回归核对三个 scan 输出、输入与参数梯度、Adam 状态、层 hooks 及非连续参数，数值容差为 rtol=2×10⁻⁴、atol=2×10⁻⁵。[实现](../tgengine/nn/short_scan.py) · [测试](../tests/test_short_scan.py)
 
 **未采用的候选。** 直接复用邻居查询返回的端点视图，百万前缀的稳态中位数为 6.0992 → 6.0997 ms/步，保留原有批次接口。两个通道分组大小的自定义反向原型均通过数值对照，但在两层分别计时均未达到每层至少省 0.22 ms 且缩短 15% 的门槛，并增加了用于梯度归约的临时显存。因此正式路径继续使用供应商反向。
 
-复现时，按下文的大图复现步骤准备相同的三列数据，在 tgbl-comment 配置的两个副本中分别设置 `model.short_scan` 为 `false` 和 `true`，在各自进程中运行 `scripts/run_mamba.sh benchmarks/speed/bench_large_graph.py CONFIG --data-root "$DATA_ROOT" --mode replay`。历史版本的端点合批测量使用原生 scan。
+复现本节时，使用提交 `39a2bdc` 的代码和 K=32 配置。按下文步骤准备相同的三列数据，在两个配置副本中分别设置 `model.short_scan` 为 `false` 和 `true`，在各自进程中运行 `scripts/run_mamba.sh benchmarks/speed/bench_large_graph.py CONFIG --data-root "$DATA_ROOT" --mode replay`。历史版本的端点合批测量使用原生 scan。
 
 ## 同一 Mamba 编码器的端点合批（2026-11-23）
 

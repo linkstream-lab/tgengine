@@ -37,6 +37,7 @@ from tgengine.core.batch import PreparedBatch
 from tgengine.core.gather_spec import GatherSpec, NeighborSpec
 from tgengine.models.base import EmbeddingBundle, ModelOutput, TemporalModel
 from tgengine.nn import ConcatDecoder, FixedCosineTimeEncoder, MergeDecoder
+from tgengine.nn.edge_time_projection import project_edge_time
 from tgengine.nn.mlp_mixer import MLPMixerLayer
 
 
@@ -57,6 +58,7 @@ class GraphMixer(TemporalModel):
     """
 
     supports_batch_replay = True
+    supports_compact_edge_features = True
 
     def __init__(
         self,
@@ -135,8 +137,7 @@ class GraphMixer(TemporalModel):
         pad_mask = ~nbrs.mask  # True where padding
         t_feat = t_feat.masked_fill(pad_mask.unsqueeze(-1), 0.0)
 
-        combined = torch.cat([nbrs.edge_feats, t_feat], dim=-1)           # (B, K, d_edge+d_time)
-        tokens = self.projection(combined)                                  # (B, K, num_channels)
+        tokens = project_edge_time(self.projection, nbrs.edge_feats, t_feat, self.compact_edge_width)
 
         # DyGLib does NOT zero padding before mixing — padding positions participate in mixer
         for mixer in self.mixers:

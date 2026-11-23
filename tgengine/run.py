@@ -111,7 +111,7 @@ def train_from_config(cfg: dict) -> dict[str, float]:
         if not isinstance(options, dict):
             raise ValueError(f"{section} must be a mapping")
     data_cfg = cfg.get("data", {})
-    _check_keys("data", data_cfg, {"root", "dataset", "edge_columns"})
+    _check_keys("data", data_cfg, {"root", "dataset", "edge_columns", "compact_edge_features"})
     if not data_cfg.get("dataset"):
         raise ValueError("Missing data.dataset")
 
@@ -123,6 +123,12 @@ def train_from_config(cfg: dict) -> dict[str, float]:
     _check_keys("model", model_cfg, inspect.signature(cls).parameters)
     if "K" in model_cfg and (type(model_cfg["K"]) is not int or model_cfg["K"] < 1):
         raise ValueError("model.K must be a positive integer")
+    columns = data_cfg.get("edge_columns")
+    compact = data_cfg.get("compact_edge_features", False)
+    if type(compact) is not bool:
+        raise ValueError("data.compact_edge_features must be a boolean")
+    if compact and (columns is None or not cls.supports_compact_edge_features):
+        raise ValueError("data.compact_edge_features requires edge_columns and a supporting model")
 
     train_cfg = cfg.get("training", {})
     _check_keys("training", train_cfg, inspect.signature(TrainConfig).parameters)
@@ -150,12 +156,15 @@ def train_from_config(cfg: dict) -> dict[str, float]:
         torch.cuda.synchronize(device)
         torch.cuda.reset_peak_memory_stats(device)
     start = perf_counter()
-    columns = data_cfg.get("edge_columns")
     options = {}
     if columns is not None:
         options.update(edge_columns=columns, load_eval_negatives="eval" not in cfg or eval_name == "mrr")
     ds = load_dataset(data_cfg["dataset"], data_cfg.get("root", "."), load_features=cls.uses_raw_features, **options)
     width = ds.edge_feat_dim if columns is None else max(PAD_FEAT_DIM, ds.edge_feat_dim)
+    if columns is not None and cls.supports_compact_edge_features:
+        width = model_cfg.get("d_edge", width)
+        if type(width) is not int or width < ds.edge_feat_dim:
+            raise ValueError("model.d_edge must cover every selected edge column")
     train_dst = ds.dst[:ds.train_end]
     valid_dst_nodes = torch.unique(train_dst)
     dataset_info: dict[str, Any] = {
@@ -177,6 +186,8 @@ def train_from_config(cfg: dict) -> dict[str, float]:
     if name == "dygformer":
         model_cfg.setdefault("node_feat", ds.node_feat)
     model = cls(**model_cfg)
+    if compact and ds.edge_feat_dim < width:
+        model.compact_edge_width = ds.edge_feat_dim
     k = model.gather_spec.neighbors.k
     print(f"Model: {name}, K={k}, parameters={sum(p.numel() for p in model.parameters()):,}")
     warning = check_gpu_memory(ds.num_nodes, k, ds.edge_feat_dim, device)
@@ -189,7 +200,8 @@ def train_from_config(cfg: dict) -> dict[str, float]:
         batches = [ds.get_batches(split, batch_size, device) for split in ("train", "val", "test")]
     else:
         from tgengine.core.indexed_history import IndexedHistory
-        graph, eval_graph, batches = IndexedHistory.from_dataset(ds, batch_size, width, device)
+        graph_width = ds.edge_feat_dim if compact else width
+        graph, eval_graph, batches = IndexedHistory.from_dataset(ds, batch_size, graph_width, device)
     neg_strategy = _build_neg_strategy(neg_cfg, dataset_info, device)
     eval_protocol = _build_eval_protocol(eval_cfg, dataset_info, device)
 

@@ -1,5 +1,6 @@
 import runpy
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -24,7 +25,12 @@ def dataset(monkeypatch):
         inductive_edges={"src": torch.tensor([0]), "dst": torch.tensor([4]),
                          "time": torch.tensor([2.]), "edge_feat": torch.ones(1, 4)},
     )
-    monkeypatch.setattr("tgengine.core.dataset.load_dataset", lambda *args, **kwargs: ds)
+    def load(*args, edge_columns=None, **kwargs):
+        if edge_columns is None:
+            return ds
+        return replace(ds, edge_feat=torch.ones(ds.num_edges, len(edge_columns)), inductive_edges=None)
+
+    monkeypatch.setattr("tgengine.core.dataset.load_dataset", load)
     return ds
 
 
