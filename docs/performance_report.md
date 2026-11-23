@@ -20,7 +20,7 @@ TGEngine 是面向连续时间动态图（CTDG）链接预测的高性能训练/
 
 作者代码核对涵盖 K=1、32、64、65 和 513。将作者的填充 ID 映射到 TGEngine 约定后，CPU 和 RTX 4080 的逐位置投影均与参考值一致。对相同权重、相同输入、相同 dropout 种子的完整模型，在 K=6 和 65 对照重复计算的实现，GPU 上的正负样本分数逐值一致，最大参数梯度绝对差为 8.94×10⁻⁸。[回归测试](../tests/test_pair_features.py)
 
-计时使用 Wikipedia 的全部 81,029 个训练事件、单张 RTX 4080、FP32、seed 42、每批 200 条、连续 10 轮。DyGFormer 使用 Reddit 配置的 K=63、patch=2，FreeDyG 使用 Wikipedia 配置的 K=32。对照为 `1be709d` 加计数纠正补丁，保留原有的重复投影和广播计数。每轮验证，验证提升时测试；分项训练秒数不含评估。Reddit 上中断的运行未纳入比较。[对照补丁](../benchmarks/ablation/pair-count-reference.patch) · [逐轮计时与 AP](../benchmarks/results/wikipedia-pair-training-4080.csv)
+计时使用 Wikipedia 的全部 81,029 个训练事件、单张 RTX 4080、FP32、seed 42、每批 200 条、连续 10 轮。DyGFormer 使用 Reddit 配置的 K=63、patch=2，FreeDyG 使用 Wikipedia 配置的 K=32。对照为 `1be709d` 加计数纠正补丁，保留原有的重复投影和广播计数。每轮验证，验证提升时测试；分项训练秒数不含评估。[对照补丁](../benchmarks/ablation/pair-count-reference.patch) · [逐轮计时与 AP](../benchmarks/results/wikipedia-pair-training-4080.csv)
 
 | 工作负载 | 10 轮纯训练 | 第 2–10 轮训练中位数 | 训练入口全程 | 最佳验证轮的测试 AP |
 |---|---:|---:|---:|---:|
@@ -29,6 +29,8 @@ TGEngine 是面向连续时间动态图（CTDG）链接预测的高性能训练/
 
 在这次单种子运行中，DyGFormer 的纯训练用时缩短 1.7%，FreeDyG 增加 1.3%。两侧验证都执行 10 次，测试次数分别为 DyGFormer 10 → 9、FreeDyG 4 → 5，全程差额含此影响。峰值分配显存分别为 1574 → 1545 MiB 和 1280 → 1287 MiB。另测将 FreeDyG 的端点修正一并融合进 Triton 核，十轮纯训练为 174.32 秒，故保留模型内的修正规则。逐轮数据中的 `ref`、`opt` 和 `opt-fused` 分别对应纠正对照、交付实现和此次额外候选。
 
+Reddit 首轮对照采用同一 DyGFormer 配置、FP32 和 seed 42。从初始化后的模型开始，各训练 389,989 个事件（1,950 批）。纯训练耗时 68.54 → 67.18 秒，优化版少用 2.0%。首轮测试 AP 为 0.985267 → 0.985583。计时包含首次训练步，排除数据准备、验证和测试。每版只取一次首轮，数据用于筛选优化方向，未测量运行间波动。[Reddit 首轮记录](../benchmarks/results/reddit-pair-first-epoch-4080.csv)
+
 单独计算 200 对节点的基础频数时，K=64、64 位 ID 的广播参考为 0.370 ms，共享算子为 0.059 ms；K=32、32 位 ID 的相应用时为 0.395 和 0.081 ms。数值取预热后 20 次的中位数，范围只含计数。可学习投影、混合器或 Transformer、反向传播和参数更新均在上表的纯训练计时内。[算子基准](../benchmarks/verify/bench_co_occurrence.py)
 
 复现时，从仓库根目录执行以下命令。两份工作目录使用相同依赖；分别在各自目录执行同一训练命令即可对照。
@@ -36,6 +38,7 @@ TGEngine 是面向连续时间动态图（CTDG）链接预测的高性能训练/
 ```bash
 git worktree add --detach /tmp/tge-pair-reference 1be709d
 git -C /tmp/tge-pair-reference apply --unidiff-zero "$PWD/benchmarks/ablation/pair-count-reference.patch"
+python -m tgengine train configs/dygformer/reddit.yaml data.root="$DATA_ROOT" training.epochs=1 training.seed=42 training.use_amp=false training.eval_strategy=all
 python -m tgengine train configs/dygformer/reddit.yaml data.root="$DATA_ROOT" data.dataset=wikipedia training.epochs=10 training.eval_strategy=all training.patience=0
 python -m tgengine train configs/freedyg/wikipedia.yaml data.root="$DATA_ROOT" training.epochs=10 training.eval_strategy=all training.patience=0
 ```

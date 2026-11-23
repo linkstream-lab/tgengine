@@ -1,0 +1,3 @@
+model,implementation,epoch,training_events,training_batches,train_s,val_ap,test_ap
+dygformer,ref,1,389989,1950,68.539875,0.985279023,0.985267465
+dygformer,opt,1,389989,1950,67.178520,0.985579499,0.985582637
