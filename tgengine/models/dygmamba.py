@@ -34,6 +34,10 @@ class DyGMamba(TemporalModel):
         self.encoder = MambaSeqEncoder(d_model, n_layers)
         self.decoder = BilinearDecoder(d_model)
 
+    @property
+    def supports_batch_replay(self) -> bool:
+        return self.encoder._has_mamba
+
     def encode(self, batch: PreparedBatch) -> EmbeddingBundle:
         src = self._encode_neighbors(batch.src_neighbors, batch.time)
         dst = self._encode_neighbors(batch.dst_neighbors, batch.time)

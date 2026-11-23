@@ -280,3 +280,16 @@ python -m tgengine train configs/feature_mlp/reddit.yaml data.root=datasets trai
 - See [Adding a New Model](adding_models.md) for a step-by-step guide
 - See [API Reference](api_reference.md) for complete API documentation
 - Check `examples/` for runnable scripts
+
+### Large TGB histories with several edge features
+
+For a chronological `tgbl-*` CSV, list numeric event attributes in `data.edge_columns` in the order expected by your model. TGEngine keeps these columns once per event and gathers them together from strictly earlier interactions. The model receives the usual zero-padded TGB width (at least 172). Direct calls to `load_dataset(..., edge_columns=[...])` return the selected physical columns. The indexed training path supports immutable contiguous event splits. Budget device memory for the event table, two incidences per event and row metadata indexed by the largest raw node ID. Sorting the incidences requires temporary host memory.
+
+The Mamba example uses the log word count of a historical comment and two UTC time-of-day features. The preparation command creates a new file; use separate output directories for different projections. On scnu use the physical RTX 4080 and the Mamba launcher described in AGENTS.md.
+
+```bash
+python benchmarks/speed/prepare_comment.py "$RAW/tgbl-comment_edgelist.csv" "$DATA_ROOT/tgbl-comment/events_edgelist.csv"
+scripts/run_mamba.sh -m tgengine train configs/dygmamba/tgbl-comment.yaml data.root="$DATA_ROOT"
+```
+
+This configuration evaluates AP with random negatives. The official tgbl-comment benchmark uses fixed negatives and MRR. Memory and throughput measurements are reported in [the performance report](performance_report.md).

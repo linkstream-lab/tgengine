@@ -102,7 +102,7 @@ def _build_eval_protocol(cfg: dict, dataset_info: dict, device: str):
 
 def train_from_config(cfg: dict) -> dict[str, float]:
     """Train from the same configuration mapping accepted by the YAML CLI."""
-    from tgengine.core.dataset import load_dataset
+    from tgengine.core.dataset import PAD_FEAT_DIM, load_dataset
     from tgengine.core.temporal_graph import TemporalGraph
     from tgengine.engine import Engine, TrainConfig
 
@@ -111,7 +111,7 @@ def train_from_config(cfg: dict) -> dict[str, float]:
         if not isinstance(options, dict):
             raise ValueError(f"{section} must be a mapping")
     data_cfg = cfg.get("data", {})
-    _check_keys("data", data_cfg, {"root", "dataset"})
+    _check_keys("data", data_cfg, {"root", "dataset", "edge_columns"})
     if not data_cfg.get("dataset"):
         raise ValueError("Missing data.dataset")
 
@@ -150,7 +150,12 @@ def train_from_config(cfg: dict) -> dict[str, float]:
         torch.cuda.synchronize(device)
         torch.cuda.reset_peak_memory_stats(device)
     start = perf_counter()
-    ds = load_dataset(data_cfg["dataset"], data_cfg.get("root", "."), load_features=cls.uses_raw_features)
+    columns = data_cfg.get("edge_columns")
+    options = {}
+    if columns is not None:
+        options.update(edge_columns=columns, load_eval_negatives="eval" not in cfg or eval_name == "mrr")
+    ds = load_dataset(data_cfg["dataset"], data_cfg.get("root", "."), load_features=cls.uses_raw_features, **options)
+    width = ds.edge_feat_dim if columns is None else max(PAD_FEAT_DIM, ds.edge_feat_dim)
     train_dst = ds.dst[:ds.train_end]
     valid_dst_nodes = torch.unique(train_dst)
     dataset_info: dict[str, Any] = {
@@ -166,7 +171,7 @@ def train_from_config(cfg: dict) -> dict[str, float]:
             print("  Auto-selected MRR eval (fixed negative candidates detected)")
 
     if "d_edge" in inspect.signature(cls).parameters:
-        model_cfg.setdefault("d_edge", ds.edge_feat_dim)
+        model_cfg.setdefault("d_edge", width)
     if name in ("dygformer", "tgn"):
         model_cfg.setdefault("num_nodes", ds.num_nodes)
     if name == "dygformer":
@@ -175,24 +180,32 @@ def train_from_config(cfg: dict) -> dict[str, float]:
     k = model.gather_spec.neighbors.k
     print(f"Model: {name}, K={k}, parameters={sum(p.numel() for p in model.parameters()):,}")
     warning = check_gpu_memory(ds.num_nodes, k, ds.edge_feat_dim, device)
-    if warning:
+    if warning and columns is None:
         print(warning)
 
-    graph = TemporalGraph(ds.num_nodes, edge_feat_dim=ds.edge_feat_dim, device=device)
+    eval_graph = None
+    if columns is None:
+        graph = TemporalGraph(ds.num_nodes, edge_feat_dim=ds.edge_feat_dim, device=device)
+        batches = [ds.get_batches(split, batch_size, device) for split in ("train", "val", "test")]
+    else:
+        from tgengine.core.indexed_history import IndexedHistory
+        graph, eval_graph, batches = IndexedHistory.from_dataset(ds, batch_size, width, device)
     neg_strategy = _build_neg_strategy(neg_cfg, dataset_info, device)
     eval_protocol = _build_eval_protocol(eval_cfg, dataset_info, device)
 
     engine = Engine(
         model=model,
         graph=graph,
-        train_batches=ds.get_batches("train", batch_size, device),
-        val_batches=ds.get_batches("val", batch_size, device),
-        test_batches=ds.get_batches("test", batch_size, device),
+        train_batches=batches[0],
+        val_batches=batches[1],
+        test_batches=batches[2],
         neg_strategy=neg_strategy,
         eval_protocol=eval_protocol,
         config=config,
         inductive_edges=ds.inductive_edges,
+        preloaded_eval_graph=eval_graph,
     )
+    del train_dst, ds
     engine.logger.dataset_name = data_cfg['dataset']
 
     if using_cuda:

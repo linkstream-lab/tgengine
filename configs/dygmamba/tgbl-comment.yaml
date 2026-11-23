@@ -1,0 +1,19 @@
+data:
+  dataset: tgbl-comment
+  root: datasets
+  edge_columns: [words, day_sin, day_cos]
+
+model:
+  name: dygmamba
+  d_model: 64
+  n_layers: 2
+  K: 32
+
+training:
+  batch_size: 200
+  device: cuda
+  use_amp: false
+  replay_batches: true
+
+eval:
+  name: ap

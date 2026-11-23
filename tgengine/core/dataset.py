@@ -237,6 +237,8 @@ def load_dataset(
     auto_download: bool = True,
     *,
     load_features: bool = True,
+    edge_columns: list[str] | None = None,
+    load_eval_negatives: bool = True,
 ) -> TemporalDataset:
     """Load a CTDG dataset. Unified entry point for all dataset families.
 
@@ -254,6 +256,8 @@ def load_dataset(
                 More realistic for deployment evaluation.
         auto_download: download the dataset if not found locally.
         load_features: load raw edge and node attributes alongside the event history.
+        edge_columns: ordered numeric TGB CSV attributes to keep at their physical width.
+        load_eval_negatives: read fixed TGB/TGB-Seq evaluation candidates when available.
 
     Returns:
         :class:`TemporalDataset` with train/val/test pre-split.
@@ -278,11 +282,20 @@ def load_dataset(
             if dataset_name in ALL_DATASETS:
                 download_dataset(dataset_name, dest_dir=dataset_path)
 
+    if edge_columns is not None:
+        if not dataset_name.startswith("tgbl-") or not load_features:
+            raise ValueError("edge_columns requires a TGB CSV dataset and raw features")
+        if (not isinstance(edge_columns, list) or not edge_columns
+                or not all(isinstance(key, str) for key in edge_columns)
+                or len(set(edge_columns)) != len(edge_columns)):
+            raise ValueError("edge_columns must list distinct numeric feature columns")
     # Dispatch by dataset family
     if dataset_name.startswith("tgbl-"):
-        return _load_tgb_csv(dataset_name, base, val_ratio, test_ratio, split_strategy, load_features)
+        return _load_tgb_csv(dataset_name, base, val_ratio, test_ratio, split_strategy, load_features,
+                             edge_columns, load_eval_negatives)
     elif dataset_name.startswith("tgbseq-"):
-        return _load_tgbseq_csv(dataset_name, base, val_ratio, test_ratio, split_strategy, load_features)
+        return _load_tgbseq_csv(dataset_name, base, val_ratio, test_ratio, split_strategy, load_features,
+                                load_eval_negatives)
     else:
         return _load_dyglib(dataset_name, base, val_ratio, test_ratio, split_strategy, load_features)
 
@@ -425,6 +438,7 @@ def _tgb_columns(seq: bool) -> dict[str, str]:
 def _load_tgb_csv(
     dataset_name: str, base: Path, val_ratio: float, test_ratio: float,
     split_strategy: str = "event", load_features: bool = True,
+    edge_columns: list[str] | None = None, load_eval_negatives: bool = True,
 ) -> TemporalDataset:
     """Load TGB dataset from original edgelist CSV + fixed negative samples.
 
@@ -455,6 +469,10 @@ def _load_tgb_csv(
 
     aliases = _tgb_columns(seq=False)
     usecols = None if load_features else lambda name: name.strip().lower() in aliases
+    if edge_columns is not None:
+        if any(col.strip().lower() in aliases for col in edge_columns):
+            raise ValueError("Topology fields cannot be selected as edge features")
+        usecols = lambda name: name.strip().lower() in aliases or name in edge_columns
     if n_data > n_header:
         header_cols = header_line.split(",")
         all_cols = header_cols[:-1] + [f"feat_{i}" for i in range(n_data - n_header + 1)]
@@ -479,7 +497,10 @@ def _load_tgb_csv(
     num_edges = len(src)
 
     # Edge features: try pre-processed pkl/npy first, then CSV columns
-    edge_feat_t = _load_tgb_edge_features(base, df, meta_cols, num_edges) if load_features else None
+    if edge_columns is not None:
+        edge_feat_t = torch.from_numpy(df[edge_columns].to_numpy(dtype=np.float32, copy=True)).contiguous()
+    else:
+        edge_feat_t = _load_tgb_edge_features(base, df, meta_cols, num_edges) if load_features else None
 
     # Split boundaries
     val_time, test_time = _compute_split_times(time_vals, val_ratio, test_ratio, split_strategy)
@@ -503,8 +524,8 @@ def _load_tgb_csv(
     val_end = train_end + int(val_mask.sum())
 
     # Load fixed negative samples (keyed by original node IDs — no reindex needed)
-    val_neg = _load_neg_pkl(base, "val")
-    test_neg = _load_neg_pkl(base, "test")
+    val_neg = _load_neg_pkl(base, "val") if load_eval_negatives else None
+    test_neg = _load_neg_pkl(base, "test") if load_eval_negatives else None
 
     # Node features (from node_feat CSV if present)
     node_feat = _load_tgb_node_features(base, num_nodes) if load_features else None
@@ -539,7 +560,7 @@ def _load_tgb_csv(
 
 def _load_tgbseq_csv(
     dataset_name: str, base: Path, val_ratio: float, test_ratio: float,
-    split_strategy: str = "event", load_features: bool = True,
+    split_strategy: str = "event", load_features: bool = True, load_eval_negatives: bool = True,
 ) -> TemporalDataset:
     """Load TGB-Seq dataset from original CSV, preserving the split column.
 
@@ -626,7 +647,7 @@ def _load_tgbseq_csv(
     val_end = train_end + int(val_mask.sum())
 
     # Load fixed negative samples (npy)
-    test_neg = _load_neg_npy(base)
+    test_neg = _load_neg_npy(base) if load_eval_negatives else None
 
     _print_split_summary(
         dataset_name=dataset_name,

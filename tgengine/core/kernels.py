@@ -86,7 +86,7 @@ if HAS_TRITON:
     @triton.jit
     def _temporal_recent_k_kernel(offsets, times, ids, nodes, query_times, out_ids, out_times,
                                   out_mask, out_idx, num_nodes, K: tl.constexpr, BLOCK: tl.constexpr,
-                                  WITH_FEATURES: tl.constexpr):
+                                  WITH_FEATURES: tl.constexpr, counts=None, INDEXED: tl.constexpr = False):
         row = tl.program_id(0)
         node = tl.load(nodes + row)
         query_time = tl.load(query_times + row)
@@ -94,9 +94,12 @@ if HAS_TRITON:
         start = tl.load(offsets + node, mask=has_row, other=0)
         lo = start
         hi = tl.load(offsets + node + 1, mask=has_row, other=0)
+        if counts is not None:
+            hi = start + tl.load(counts + node, mask=has_row, other=0)
         while lo < hi:
             mid = (lo + hi) // 2
-            before = tl.load(times + mid) < query_time
+            time_idx = tl.load(ids + mid) if INDEXED else mid
+            before = tl.load(times + time_idx) < query_time
             lo = tl.where(before, mid + 1, lo)
             hi = tl.where(before, hi, mid)
 
@@ -104,8 +107,10 @@ if HAS_TRITON:
         idx = lo - K + slot
         valid = (slot < K) & (idx >= start)
         out = row * K + slot
-        tl.store(out_ids + out, tl.load(ids + idx, valid, other=-1), slot < K)
-        tl.store(out_times + out, tl.load(times + idx, valid, other=0.0), slot < K)
+        neighbor = tl.load(ids + idx, valid, other=-1)
+        tl.store(out_ids + out, neighbor, slot < K)
+        time_idx = neighbor if INDEXED else idx
+        tl.store(out_times + out, tl.load(times + time_idx, valid, other=0.0), slot < K)
         tl.store(out_mask + out, valid, slot < K)
         if WITH_FEATURES:
             tl.store(out_idx + out, tl.where(valid, idx, 0), slot < K)
@@ -285,3 +290,18 @@ def pair_frequencies(a: Tensor, b: Tensor) -> tuple[Tensor, Tensor]:
         return torch.stack((left, right), dim=-1).float().masked_fill_((keys == -1).unsqueeze(-1), 0)
 
     return frequencies(a), frequencies(b)
+
+
+def indexed_recent(offsets, rows, times, counts, nodes, cutoffs, k):
+    shape = (nodes.numel(), k)
+    ids = rows.new_empty(shape)
+    timestamps = times.new_empty(shape)
+    mask = torch.empty(shape, device=nodes.device, dtype=torch.bool)
+    if nodes.numel():
+        with torch.cuda.device(nodes.device):
+            _temporal_recent_k_kernel[(nodes.numel(),)](
+                offsets, times, rows, nodes.contiguous(), cutoffs.contiguous(), ids, timestamps,
+                mask, offsets, offsets.numel() - 1, k, triton.next_power_of_2(k), False,
+                counts, True,
+            )
+    return ids, timestamps, mask

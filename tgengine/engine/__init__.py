@@ -114,6 +114,7 @@ class Engine:
         # --- misc ---
         inductive_edges: Optional[dict] = None,
         eval_neg_strategy: Optional[NegativeStrategy] = None,
+        preloaded_eval_graph: Optional[TemporalGraph] = None,
     ):
         if eval_protocol is None and eval_protocols is None:
             raise ValueError("Provide either eval_protocol (single) or eval_protocols (dict).")
@@ -178,25 +179,33 @@ class Engine:
             if config.async_pipeline and config.device.startswith("cuda")
             else None
         )
-        # Preload all training edges into graph and freeze CSR
-        graph.preload(train_batches)
+        if preloaded_eval_graph is None:
+            # Preload all training edges into graph and freeze CSR
+            graph.preload(train_batches)
 
-        # Build full eval graph (all splits) to match DyGLib eval protocol
-        self._eval_graph = TemporalGraph(
-            graph.num_nodes, edge_feat_dim=graph.edge_feat_dim,
-            device=config.device,
-            buffer_size=model.gather_spec.neighbors.k if model.gather_spec.neighbors else 32,
-        )
-        history = train_batches + val_batches + test_batches
-        if inductive_edges is not None:
-            history.append(RawBatch(
-                src=inductive_edges["src"].to(config.device),
-                dst=inductive_edges["dst"].to(config.device),
-                time=inductive_edges["time"].to(config.device),
-                edge_feat=(inductive_edges["edge_feat"].to(config.device)
-                           if inductive_edges["edge_feat"] is not None else None),
-            ))
-        self._eval_graph.preload(history)
+            # Build full eval graph (all splits) to match DyGLib eval protocol
+            self._eval_graph = TemporalGraph(
+                graph.num_nodes, edge_feat_dim=graph.edge_feat_dim,
+                device=config.device,
+                buffer_size=model.gather_spec.neighbors.k if model.gather_spec.neighbors else 32,
+            )
+            history = train_batches + val_batches + test_batches
+            if inductive_edges is not None:
+                history.append(RawBatch(
+                    src=inductive_edges["src"].to(config.device),
+                    dst=inductive_edges["dst"].to(config.device),
+                    time=inductive_edges["time"].to(config.device),
+                    edge_feat=(inductive_edges["edge_feat"].to(config.device)
+                               if inductive_edges["edge_feat"] is not None else None),
+                ))
+            self._eval_graph.preload(history)
+        else:
+            if (not graph._frozen or not preloaded_eval_graph._frozen
+                    or graph.num_nodes != preloaded_eval_graph.num_nodes
+                    or graph.device != preloaded_eval_graph.device
+                    or graph.edge_feat_dim != preloaded_eval_graph.edge_feat_dim):
+                raise ValueError("Expected compatible preloaded training and evaluation graphs")
+            self._eval_graph = preloaded_eval_graph
         self._eval_pipeline = DataPipeline(model.gather_spec, self._eval_graph)
 
         # Optimizer: encoder and heads can use different LRs
@@ -733,17 +742,21 @@ class Engine:
         run_eval = not self._distributed or self._rank == 0
 
         if run_eval:
-            prepped = []
-            for rb in eval_batches:
-                if rb.neg is None:
-                    neg = self.eval_neg_strategy.sample(rb.src, rb.dst, rb.time,
-                                                        self._eval_graph, rb.edge_indices)
-                    rb = RawBatch(src=rb.src, dst=rb.dst, time=rb.time,
-                                  edge_feat=rb.edge_feat, neg=neg,
-                                  edge_indices=rb.edge_indices,
-                                  node_labels=rb.node_labels,
-                                  edge_labels=rb.edge_labels)
-                prepped.append(rb)
+            from tgengine.core.indexed_history import EventBatches
+            if isinstance(eval_batches, EventBatches):
+                prepped = eval_batches.with_negatives(self.eval_neg_strategy, self._eval_graph)
+            else:
+                prepped = []
+                for rb in eval_batches:
+                    if rb.neg is None:
+                        neg = self.eval_neg_strategy.sample(rb.src, rb.dst, rb.time,
+                                                            self._eval_graph, rb.edge_indices)
+                        rb = RawBatch(src=rb.src, dst=rb.dst, time=rb.time,
+                                      edge_feat=rb.edge_feat, neg=neg,
+                                      edge_indices=rb.edge_indices,
+                                      node_labels=rb.node_labels,
+                                      edge_labels=rb.edge_labels)
+                    prepped.append(rb)
 
             with torch.amp.autocast("cuda", enabled=self.config.use_amp):
                 # Triton warmup: Mamba2/Mamba3 SSD kernels (and any triton-based
