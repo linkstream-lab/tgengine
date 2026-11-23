@@ -1,5 +1,60 @@
 # TGEngine Framework Performance Report
 
+## 真实大图上的 Mamba 训练（2026-11-23）
+
+单张 RTX 4080（16,376 MiB），DyGMamba，FP32，K=32，batch size 200，d_model=64，两层，134,720 个参数。训练使用 1 个随机负例、seed 42 和 Adam。每组对照使用相同的事件、特征顺序、负采样、初始权重与训练代码。CUDA Graph 重放包括历史查询、前向、反向和参数更新。[配置](../configs/dygmamba/tgbl-comment.yaml) · [逐次耗时、损失、验证 AP、显存、RSS 和 I/O 字节](../benchmarks/results/tgbl-comment-large-4080.json)
+
+| 事件与特征 | 对照模式 | 对照 ms/步 → 索引＋重放 ms/步 | events/s | 吞吐倍数 |
+|---|---|---:|---:|---:|
+| 100 万，历史字数 | 原版 eager | 27.09 → 6.64 | 7,382 → 30,106 | 4.08× |
+| 100 万，历史字数和日周期三列 | 原版 eager | 26.82 → 6.61 | 7,456 → 30,246 | 4.06× |
+| 4,431 万，三列 | 索引 eager | 28.44 → 6.68 | 7,033 → 29,925 | 4.26× |
+
+原版指提交 `9f55259`，该版本已支持部分模型重放，DyGMamba 走 eager。在全图上仅一份原版补齐到 172 列的 FP32 事件特征就需要 28.39 GiB，超过该卡容量。因此 100 万前缀衡量整套改动，全图在相同索引上开关重放，衡量重放带来的增量。两种口径都从各自训练集的中段开始，先运行 1 步和 32 步，再计三个连续 96 步窗口，每次进入窗口都经正常 epoch 路径并计入重新捕获开销，窗口末同步设备，各模式各两个新进程，按 A/B/B/A 排列。表中取六个窗口 ms/步的中位数，正事件吞吐为 200,000 除以该值。计时包含当前批次的实际供给、负采样及优化器更新。首步、验证和一次性文件准备单列。
+
+### 容量、准备时间与代价
+
+| 工作负载 | 建图阶段峰值 MiB | 训练阶段峰值 MiB | 8 个验证批次峰值 MiB | 进程峰值 RSS MiB |
+|---|---:|---:|---:|---:|
+| 100 万，三列，原版 eager | 5,103 | 4,085 | 3,977 | 2,721 |
+| 100 万，三列，索引＋重放 | 996 | 1,245 | 1,147 | 2,092 |
+| 全图，三列，索引 eager | 2,818 | 3,002 | 2,891 | 7,085 |
+| 全图，三列，索引＋重放 | 2,818 | 3,067 | 2,969 | 7,085 |
+
+显存为每阶段 PyTorch 已分配字节的峰值，RSS 含建图时的主机排序临时空间；各列分别取同组较高值。全图复用训练与评估的事件表和邻接索引，GPU 常驻所选特征的物理宽度。只在历史查询和交给模型的当前批次补齐逻辑宽度，同一历史行的全部列在一次查询后取出。全图重放增加约 65 MiB 训练峰值。容量上限仍受事件表、每条事件的两条关联记录和按最大节点 ID 分配的行索引限制。此数据文件的最大 ID 加一为 62,402,060，保留原始 ID。固定批大小和可捕获的同步训练路径可使用重放；变长批次的回退由引擎处理。
+
+原始 CSV 大小为 1,677,660,933 字节，三列投影后的 CSV 为 4,160,111,809 字节。顺序生成投影一次约 649 秒（文件时间戳估计）。投影只保存每个历史事件的属性，训练时仍按查询截止时间在线查找邻居。全图第一次仅逐出本次私有投影文件的页缓存，实测进程读盘 4,160,110,592 字节，准备 108.09 秒，从开始加载到首步完成 110.32 秒。其后三次进程读盘均为 0，准备时间为 103.15–113.15 秒，首步完成于 105.34–115.41 秒。100 万三列任务的原版首步为 3.76–4.00 秒，索引＋重放为 5.59–5.62 秒。逐次记录区分 Linux 的磁盘读取量 `read_bytes` 与进程请求读取的字节数 `rchar`；后者包含运行库和其他文件读取。这里的实测收益来自常驻内存和稳态执行，文本投影增加磁盘空间。
+
+### 特征、数值与模型边界
+
+保留本地 tgbl-comment 的源、目标和事件顺序处理规则，按时间分位点切分。全图 train/val/test 分别为 31,020,155 / 6,647,176 / 6,647,176，100 万前缀独立切为 700,000 / 150,000 / 150,000。两侧使用同一生成文件，模型时间为距首条事件的天数。单列为历史评论字数的 log1p，另两列为历史 UTC 日内相位的正弦和余弦。原始秒级时间戳的试跑出现非有限损失，已排除。派生特征用于测试列组合与吞吐，未使用评论得分。每种投影的最初 16 条及全图最后 16 条与独立标量公式核对，各特征相对和绝对容差均为 2×10⁻¹⁴。两侧八批验证使用同一随机负例 AP 协议，官方 TGB 排名评测须另外配置。[数据准备](../benchmarks/speed/prepare_comment.py)
+
+CPU 和 CUDA 上，索引返回的 ID、时间、掩码、特征逐元素等于原版历史查询，覆盖相同时间戳、源/目标反向、自环、重复边、填充及训练/评估边界。真实 CUDA Mamba 用固定种子更新后，预测、梯度、参数与 Adam 状态在 rtol=2×10⁻⁴、atol=2×10⁻⁵ 内匹配，重放检查点恢复到 eager 的参数逐值相同。GraphMixer、DyGFormer、TGN 的固定输入结果也与普通图一致。[回归测试](../tests/test_indexed_history.py)
+
+通过未加计时补丁的 CLI 从头训练 100 万三列前缀，顺序完成 3,500 个训练批次及完整验证、测试。训练、验证和测试共 31.27 秒，首轮损失 0.6204，验证 AP 0.9818、测试 AP 0.9812。全图已验证完整建图、其中段的连续训练步和八批验证。全图整轮耗时、长期收敛和官方 MRR 仍未经测量。
+
+### 时间线与跨模型结果
+
+![100 万真实事件前缀上 Mamba 连续八个训练批次的 Nsight Systems 时间线](../benchmarks/results/tgbl-comment-mamba-timeline-4080.png)
+
+横轴起点为第一个稳定批次，蓝条为主机逐批提交范围，橙条为设备 kernel、拷贝及清零，右图放大前 10 ms。原版在八个批次范围内提交 3,744 个 kernel，在 296.32 ms 的主机时间跨度内，设备活动并集为 54.34 ms。重放提交 8 次 CUDA Graph、16 个图外 kernel，主机约 10.32 ms 即提交完毕，设备随后继续执行。PyTorch Profiler 在两侧各三个批次均记录到 18 次 selective scan 前向和 18 次反向。减少逐算子调度及同步等待解释了两侧 GPU 工作密度的差异。采集取训练开头预热后的批次并预先物化少量输入，稳态吞吐表则计入中段窗口的实际数据供给。
+
+两种已有重放能力的模型沿用各自架构，在同一个 100 万三列前缀上仅切换存储布局。每种布局两个进程、六个稳定窗口，按正事件计，GraphMixer 为 25,095 → 25,028 events/s，DyGFormer 为 14,940 → 14,855 events/s。两者窗口范围均重叠。GraphMixer 训练峰值由 4,437 降至 1,530 MiB，DyGFormer 由 4,771 降至 1,865 MiB。对这两个模型，可迁移的主要收益是内存容量，未测出额外的吞吐提升。
+
+### 复现
+
+使用兼容的 CUDA Mamba 与 causal-conv1d 环境。scnu 通过项目的 glibc 2.39 启动器运行，测试环境为 PyTorch 2.9.1+cu128、驱动 570.172.08。两侧使用相同的 causal-conv1d CUDA 扩展及匹配的 cuDNN 9，均设置 OMP_NUM_THREADS=4。先为每个特征组合创建独立数据目录；首 100 万条加 `--events 1000000`，单列加 `--features words`。在单列配置中设置 `data.edge_columns: [words]`。下列命令在已选定目标卡、设好 DATA_ROOT 和 RAW_CSV 的环境执行。
+
+```bash
+python benchmarks/speed/prepare_comment.py "$RAW_CSV" "$DATA_ROOT/tgbl-comment/events_edgelist.csv"
+cfg=configs/dygmamba/tgbl-comment.yaml
+scripts/run_mamba.sh benchmarks/speed/bench_large_graph.py "$cfg" --data-root "$DATA_ROOT" --mode eager
+scripts/run_mamba.sh benchmarks/speed/bench_large_graph.py "$cfg" --data-root "$DATA_ROOT" --mode replay
+scripts/run_mamba.sh -m tgengine train "$cfg" data.root="$DATA_ROOT" training.epochs=1 training.eval_strategy=all
+```
+
+复现原版前缀对照时，在 `9f55259` 的独立 checkout 中复制同一个计时脚本和 YAML，删除 YAML 的 `data.edge_columns` 与 `training.replay_batches`，继续读取同一投影文件，使用 `--mode eager`。采集用 `benchmarks/speed/profile_sync_training.py`，预热 8 步，PyTorch Profiler 指定 `--steps 3 --trace mamba.trace.json.gz`，Nsight 指定 `--steps 8 --nsight`，调用方式见下文训练时间线。重放侧增加 `--replay` 及 Nsight 的 `--cuda-graph-trace=node`。时间线采集会扰动提交节奏，表中吞吐取自独立的无 profiler 进程。
+
 ## 概述
 
 TGEngine 是面向连续时间动态图（CTDG）链接预测的高性能训练/推理框架。本报告对比 TGEngine 与 DyGLib（学术界最广泛使用的 CTDG 实现库）在标准 benchmark 数据集上的端到端训练性能。
