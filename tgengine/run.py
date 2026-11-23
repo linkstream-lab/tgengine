@@ -185,6 +185,8 @@ def train_from_config(cfg: dict) -> dict[str, float]:
         model_cfg.setdefault("num_nodes", ds.num_nodes)
     if name == "dygformer":
         model_cfg.setdefault("node_feat", ds.node_feat)
+    if "node_raw_features" in inspect.signature(cls).parameters:
+        model_cfg.setdefault("node_raw_features", ds.node_feat)
     model = cls(**model_cfg)
     if compact and ds.edge_feat_dim < width:
         model.compact_edge_width = ds.edge_feat_dim

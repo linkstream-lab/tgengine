@@ -36,6 +36,9 @@ dependencies = [
     "tqdm>=4.60",
 ]
 
+[project.scripts]
+tgengine = "tgengine.__main__:main"
+
 [project.optional-dependencies]
 dev = [
     "pytest>=7.0",
@@ -55,10 +58,10 @@ all = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/YOUR_USERNAME/tgengine"
-Documentation = "https://github.com/YOUR_USERNAME/tgengine/tree/main/docs"
-Repository = "https://github.com/YOUR_USERNAME/tgengine"
-Issues = "https://github.com/YOUR_USERNAME/tgengine/issues"
+Homepage = "https://github.com/Postroggy/tgengine"
+Documentation = "https://github.com/Postroggy/tgengine/tree/main/docs"
+Repository = "https://github.com/Postroggy/tgengine"
+Issues = "https://github.com/Postroggy/tgengine/issues"
 
 [build-system]
 requires = ["setuptools>=61.0"]
@@ -66,6 +69,9 @@ build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]
 include = ["tgengine*"]
+
+[tool.setuptools.package-data]
+"tgengine.core" = ["csrc/*.cu"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

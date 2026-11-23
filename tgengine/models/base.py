@@ -171,6 +171,9 @@ class TemporalModel(nn.Module, ABC):
 
     # --- Stateful model lifecycle (override for TGN-style) ---
 
+    def reset_epoch_state(self):
+        """Reset chronological model state before replaying the training events."""
+
     def evolve(self, src: Tensor, dst: Tensor, time: Tensor, edge_feat: Optional[Tensor] = None):
         """Update internal state after processing a batch. No-op for stateless models."""
         pass
@@ -193,6 +196,10 @@ class TemporalModel(nn.Module, ABC):
     def encode_nodes(self, neighbors: NeighborData, times: Tensor) -> Tensor:
         """Encode nodes independently. Only called if supports_independent_encode=True."""
         raise NotImplementedError
+
+    def encode_query_nodes(self, nodes: Tensor, neighbors: NeighborData, times: Tensor) -> Tensor:
+        """Encode query nodes for ranking, including their IDs for models with node features."""
+        return self.encode_nodes(neighbors, times)
 
     def score_pairs(self, src_emb: Tensor, dst_emb: Tensor) -> Tensor:
         """Score (src, dst) embedding pairs. Only called if supports_independent_encode=True."""

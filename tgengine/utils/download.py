@@ -16,6 +16,7 @@ import shutil
 import urllib.request
 import zipfile
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Optional
 
 import numpy as np
@@ -24,27 +25,18 @@ import numpy as np
 # DyGLib / DGB datasets
 # ============================================================================
 
-# Original JODIE datasets from SNAP (already in ml_* format via DyGLib GitHub)
 _JODIE_CSV_URLS = {
-    "wikipedia": "http://snap.stanford.edu/jodie/wikipedia.csv",
-    "reddit": "http://snap.stanford.edu/jodie/reddit.csv",
-    "mooc": "http://snap.stanford.edu/jodie/mooc.csv",
-    "lastfm": "http://snap.stanford.edu/jodie/lastfm.csv",
+    "wikipedia": "https://snap.stanford.edu/jodie/wikipedia.csv",
+    "reddit": "https://snap.stanford.edu/jodie/reddit.csv",
+    "mooc": "https://snap.stanford.edu/jodie/mooc.csv",
+    "lastfm": "https://snap.stanford.edu/jodie/lastfm.csv",
 }
 
 _DYGLIB_GITHUB = "https://raw.githubusercontent.com/yule-BUAA/DyGLib/main/processed_data"
 _DYGLIB_FEATURE_URLS = {
-    "wikipedia": f"{_DYGLIB_GITHUB}/wikipedia/ml_wikipedia.npy",
-    "reddit": f"{_DYGLIB_GITHUB}/reddit/ml_reddit.npy",
-    "mooc": f"{_DYGLIB_GITHUB}/mooc/ml_mooc.npy",
-    "lastfm": f"{_DYGLIB_GITHUB}/lastfm/ml_lastfm.npy",
     "uci": f"{_DYGLIB_GITHUB}/uci/ml_uci.npy",
 }
 _DYGLIB_NODE_FEATURE_URLS = {
-    "wikipedia": f"{_DYGLIB_GITHUB}/wikipedia/ml_wikipedia_node.npy",
-    "reddit": f"{_DYGLIB_GITHUB}/reddit/ml_reddit_node.npy",
-    "mooc": f"{_DYGLIB_GITHUB}/mooc/ml_mooc_node.npy",
-    "lastfm": f"{_DYGLIB_GITHUB}/lastfm/ml_lastfm_node.npy",
     "uci": f"{_DYGLIB_GITHUB}/uci/ml_uci_node.npy",
 }
 _DYGLIB_CSV_URLS = {
@@ -416,9 +408,19 @@ def _is_downloaded(base: Path, name: str) -> bool:
 
 
 def _download_dyglib_direct(name: str, base: Path) -> None:
-    """Download JODIE/DyGLib datasets (already in ml_* format on remote)."""
-    # Download CSV
-    csv_url = _JODIE_CSV_URLS.get(name) or _DYGLIB_CSV_URLS.get(name)
+    if name in _JODIE_CSV_URLS:
+        with TemporaryDirectory(dir=base) as stage:
+            directory = Path(stage)
+            raw = directory / f"{name}.csv"
+            if not _download_file(_JODIE_CSV_URLS[name], raw, raw.name):
+                raise RuntimeError(f"Failed to download {name} dataset CSV")
+            _preprocess_dgb_raw(raw, directory, bipartite=True)
+            for suffix in (".npy", "_node.npy", ".csv"):
+                filename = f"ml_{name}{suffix}"
+                (directory / filename).replace(base / filename)
+        return
+
+    csv_url = _DYGLIB_CSV_URLS[name]
     csv_path = base / f"ml_{name}.csv"
     if not _download_file(csv_url, csv_path, f"ml_{name}.csv"):
         raise RuntimeError(f"Failed to download {name} dataset CSV")

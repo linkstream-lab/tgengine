@@ -275,12 +275,10 @@ def load_dataset(
         if alt.exists():
             base = alt
 
-    # Auto-download if needed
-    if not base.exists():
-        if auto_download:
-            from tgengine.utils.download import download_dataset, ALL_DATASETS
-            if dataset_name in ALL_DATASETS:
-                download_dataset(dataset_name, dest_dir=dataset_path)
+    if auto_download and (not base.exists() or (base.is_dir() and not any(base.iterdir()))):
+        from tgengine.utils.download import download_dataset, ALL_DATASETS
+        if dataset_name in ALL_DATASETS:
+            download_dataset(dataset_name, dest_dir=dataset_path)
 
     if edge_columns is not None:
         if not dataset_name.startswith("tgbl-") or not load_features:
@@ -299,6 +297,28 @@ def load_dataset(
     else:
         return _load_dyglib(dataset_name, base, val_ratio, test_ratio, split_strategy, load_features)
 
+
+def _dyglib_feature_rows(events, num_features: int):
+    n = len(events)
+    if "idx" not in events:
+        if num_features == n:
+            return np.arange(n)
+        if num_features == n + 1:
+            return np.arange(1, n + 1)
+        raise ValueError("Expected one edge feature row per event, optionally preceded by a padding row")
+
+    ids = events["idx"].to_numpy()
+    if not np.issubdtype(ids.dtype, np.integer):
+        raise ValueError("DyGLib event idx must contain integer feature IDs")
+    if len(ids) and num_features == n and ids.min() == 1 and ids.max() == n:
+        ids = ids - 1
+    elif len(ids) and num_features == n + 1 and ids.min() == 0:
+        ids = ids + 1
+    if (ids < 0).any() or (ids >= num_features).any():
+        raise ValueError("DyGLib event idx is outside the edge feature table")
+    return ids
+
+
 def _load_dyglib(
     dataset_name: str, base: Path, val_ratio: float, test_ratio: float,
     split_strategy: str = "event", load_features: bool = True,
@@ -310,7 +330,10 @@ def _load_dyglib(
     if not csv_path.exists():
         raise FileNotFoundError(f"Dataset file not found: {csv_path}")
 
-    df = pd.read_csv(str(csv_path), usecols=["u", "i", "ts"])
+    df = pd.read_csv(str(csv_path), usecols=lambda name: name in {"u", "i", "ts", "idx"})
+    if not {"u", "i", "ts"}.issubset(df.columns):
+        raise ValueError(f"{csv_path} requires DyGLib columns u, i, ts. "
+                         "For a cached raw JODIE CSV, download the dataset to a fresh data.root.")
     src = df["u"].values.astype(np.int64)
     dst = df["i"].values.astype(np.int64)
     time_vals = df["ts"].values.astype(np.float64)
@@ -327,7 +350,9 @@ def _load_dyglib(
     edge_feat = None
     feat_path = base / f"ml_{dataset_name}.npy"
     if load_features and feat_path.exists():
-        edge_feat = torch.from_numpy(np.load(str(feat_path))).float()
+        features = np.load(feat_path)
+        feature_rows = _dyglib_feature_rows(df, len(features))
+        edge_feat = torch.from_numpy(features).float()
         if edge_feat.shape[1] < PAD_FEAT_DIM:
             pad = torch.zeros(edge_feat.shape[0], PAD_FEAT_DIM - edge_feat.shape[1])
             edge_feat = torch.cat([edge_feat, pad], dim=1)
@@ -380,7 +405,7 @@ def _load_dyglib(
         ind_src = torch.from_numpy(src[inductive_idx]).long()
         ind_dst = torch.from_numpy(dst[inductive_idx]).long()
         ind_time = torch.from_numpy(time_vals[inductive_idx]).double()
-        ind_ef = edge_feat[inductive_idx] if edge_feat is not None else None
+        ind_ef = edge_feat[feature_rows[inductive_idx]] if edge_feat is not None else None
         inductive_edges = {"src": ind_src, "dst": ind_dst, "time": ind_time, "edge_feat": ind_ef}
     else:
         inductive_edges = None
@@ -388,7 +413,7 @@ def _load_dyglib(
     src_t = torch.from_numpy(src[order]).long()
     dst_t = torch.from_numpy(dst[order]).long()
     time_t = torch.from_numpy(time_vals[order]).double()
-    edge_feat_t = edge_feat[order] if edge_feat is not None else None
+    edge_feat_t = edge_feat[feature_rows[order]] if edge_feat is not None else None
     new_node_val_t = torch.from_numpy(new_node_val_mask[order])
     new_node_test_t = torch.from_numpy(new_node_test_mask[order])
 

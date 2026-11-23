@@ -4,17 +4,19 @@ This guide walks you through installing TGEngine, running your first experiment,
 
 ## Installation
 
+Run these commands in a Python virtual environment. The example YAML files are under `configs/` in the checkout.
+
 ```bash
-# Basic install
-pip install tgengine
-
-# With all optional dependencies
-pip install tgengine[all]
-
-# Development install from source
-git clone https://github.com/YOUR_USERNAME/tgengine.git
+git clone https://github.com/Postroggy/tgengine.git
 cd tgengine
-pip install -e ".[dev]"
+python -m pip install .
+tgengine list-models
+```
+
+Train on Wikipedia with one of `dygformer`, `freedyg`, `graphmixer` or `tgn`. For example, to run FreeDyG on CPU for one epoch:
+
+```bash
+tgengine train configs/freedyg/wikipedia.yaml training.device=cpu training.epochs=1 training.eval_strategy=all
 ```
 
 ## Preparing Data
@@ -27,9 +29,11 @@ Expected directory structure:
 ```
 datasets/wikipedia/
 ├── ml_wikipedia.csv       # columns: u, i, ts, label, idx
-├── ml_wikipedia.npy       # edge features (N, d_edge)
+├── ml_wikipedia.npy       # edge features indexed by event ID
 └── ml_wikipedia_node.npy  # node features (optional)
 ```
+
+The standard DyGLib table has a padding row at index 0. CSV `idx` selects the edge feature row before the temporal split. Without `idx`, features must follow CSV order, with one row per event and an optional leading padding row. Node feature rows are indexed by node ID.
 
 ```python
 from tgengine import load_dataset

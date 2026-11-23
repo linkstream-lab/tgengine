@@ -314,3 +314,25 @@ class TestFreeDyG:
         x = torch.randn(B, T, C)
         out = layer(x)
         assert out.shape == (B, T, C)
+
+
+def test_graphmixer_ranking_uses_candidate_node_features():
+    from tgengine.engine import MRREval
+
+    features = torch.arange(8).float().unsqueeze(-1)
+    model = GraphMixer(d_model=4, d_edge=4, d_time=2, K=2, num_layers=1,
+                       node_raw_features=features)
+    with torch.no_grad():
+        model.output_layer.weight.zero_()
+        model.output_layer.bias.zero_()
+        model.output_layer.weight[0, -1] = 1
+        model.decoder.fc1.weight.zero_()
+        model.decoder.fc1.bias.zero_()
+        model.decoder.fc1.weight[0, 4] = 1
+        model.decoder.fc2.weight.zero_()
+        model.decoder.fc2.weight[0, 0] = 1
+    graph = TemporalGraph(8, buffer_size=2, edge_feat_dim=4, device="cpu")
+    pipeline = DataPipeline(model.gather_spec, graph)
+    batch = RawBatch(torch.tensor([1, 2]), torch.tensor([5, 2]), torch.ones(2))
+    metric = MRREval(torch.tensor([[3, 4], [1, 7]])).evaluate(model, pipeline, [batch], graph)
+    assert metric["mrr"] == pytest.approx((1 + 1 / 2) / 2)

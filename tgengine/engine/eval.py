@@ -257,8 +257,8 @@ class RankingEval(EvalProtocol):
             all_nbrs.neighbor_ids[B:], all_nbrs.timestamps[B:],
             all_nbrs.edge_feats[B:], all_nbrs.mask[B:],
         )
-        src_emb = model.encode_nodes(src_nbrs, raw_batch.time)
-        cand_emb = model.encode_nodes(cand_nbrs, times_cand).view(B, 1 + N_neg, -1)
+        src_emb = model.encode_query_nodes(raw_batch.src, src_nbrs, raw_batch.time)
+        cand_emb = model.encode_query_nodes(cands_flat, cand_nbrs, times_cand).view(B, 1 + N_neg, -1)
         src_emb_exp = src_emb.unsqueeze(1).expand(-1, 1 + N_neg, -1)
         scores = model.score_pairs(src_emb_exp, cand_emb)
         pos_s = scores[:, 0:1]

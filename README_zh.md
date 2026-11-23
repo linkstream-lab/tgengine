@@ -39,16 +39,13 @@
 
 ## 安装
 
-```bash
-pip install tgengine
-```
-
-从源码安装（开发模式）：
+在 Python 虚拟环境中安装，然后在仓库目录内使用随源码提供的模型配置。
 
 ```bash
-git clone https://github.com/YOUR_USERNAME/tgengine.git
+git clone https://github.com/Postroggy/tgengine.git
 cd tgengine
-pip install -e ".[dev]"
+python -m pip install .
+tgengine list-models
 ```
 
 **依赖**: Python 3.10+，PyTorch 2.0+，推荐 CUDA GPU。

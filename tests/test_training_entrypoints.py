@@ -92,3 +92,19 @@ def test_quickstart_runs_one_batch(monkeypatch, dataset, tmp_path):
     ])
     runpy.run_path(str(ROOT / "examples/quickstart.py"), run_name="__main__")
     assert (tmp_path / "result.json").is_file()
+
+
+@pytest.mark.parametrize("name", ["freedyg", "graphmixer"])
+def test_yaml_supplies_node_features(name, dataset, monkeypatch):
+    dataset.node_feat = torch.arange(dataset.num_nodes * 3).reshape(-1, 3).float()
+    cfg = load_config(ROOT / f"configs/{name}/wikipedia.yaml")
+    cfg["training"]["device"] = "cpu"
+
+    def check(engine):
+        features = engine.model.node_raw_features
+        torch.testing.assert_close(features[1:], dataset.node_feat)
+        assert not features[0].any()
+        return {}
+
+    monkeypatch.setattr(Engine, "train", check)
+    train_from_config(cfg)

@@ -123,12 +123,14 @@ class GRUSeqEncoder(SequenceEncoder):
         self.rnn = nn.GRU(d_model, d_model, num_layers=n_layers, batch_first=True)
 
     def forward(self, seq: Tensor, mask: Tensor) -> Tensor:
-        lengths = mask.sum(dim=1).cpu().clamp(min=1)
+        lengths = mask.sum(dim=1)
+        order = (~mask).int().argsort(dim=1, stable=True)
+        tokens = seq.gather(1, order.unsqueeze(-1).expand_as(seq))
         packed = nn.utils.rnn.pack_padded_sequence(
-            seq, lengths, batch_first=True, enforce_sorted=False
+            tokens, lengths.clamp_min(1).cpu(), batch_first=True, enforce_sorted=False
         )
         _, hidden = self.rnn(packed)
-        return hidden[-1]
+        return hidden[-1].masked_fill((lengths == 0).unsqueeze(-1), 0)
 
 
 class MeanPoolEncoder(SequenceEncoder):

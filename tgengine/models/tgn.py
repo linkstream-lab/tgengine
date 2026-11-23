@@ -101,8 +101,8 @@ class TGN(TemporalModel):
         if edge_feat is None:
             edge_feat = torch.zeros(src.shape[0], self.d_edge, device=src.device)
 
-        src_mem = self.memory.read(src)   # (B, d)
-        dst_mem = self.memory.read(dst)
+        src_mem = self.memory.memory[src]
+        dst_mem = self.memory.memory[dst]
 
         # Delta times since last memory update (recency signal)
         t = time.float()
@@ -117,8 +117,14 @@ class TGN(TemporalModel):
         # Dst message: [dst_mem | src_mem | time | edge]  — swapped memory order
         dst_msg = self.msg_fn(torch.cat([dst_mem, src_mem, dst_t_enc, edge_feat], dim=-1))
 
-        self.memory.update(src, src_msg, t)
-        self.memory.update(dst, dst_msg, t)
+        self.memory.update(
+            torch.stack((src, dst), dim=1).flatten(),
+            torch.stack((src_msg, dst_msg), dim=1).flatten(0, 1),
+            t.repeat_interleave(2),
+        )
+
+    def reset_epoch_state(self):
+        self.memory.reset()
 
     def freeze(self) -> Any:
         return self.memory.checkpoint()

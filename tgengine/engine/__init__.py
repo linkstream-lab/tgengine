@@ -478,6 +478,7 @@ class Engine:
         for epoch in range(self._current_epoch + 1, self.config.epochs + 1):
             self._current_epoch = epoch
             self.logger.epoch_start()
+            self._raw_model.reset_epoch_state()
 
             try:
                 train_loss = self._train_epoch()

@@ -127,7 +127,7 @@ class GraphMixer(TemporalModel):
         loss = F.binary_cross_entropy_with_logits(scores, labels)
         return ModelOutput(loss=loss, pos_score=pos_score, neg_score=neg_score)
 
-    def _encode(self, nodes: Tensor, nbrs, query_times: Tensor) -> Tensor:
+    def _encode(self, nodes: Optional[Tensor], nbrs, query_times: Tensor) -> Tensor:
         """Encode a node given its neighbor sequence."""
         # ---- link encoder ----
         dt = query_times.unsqueeze(1).float() - nbrs.timestamps.float()  # (B, K)
@@ -178,11 +178,12 @@ class GraphMixer(TemporalModel):
         return True
 
     def encode_nodes(self, neighbors, times):
-        # node_raw_features not used for GraphMixer MRR (link encoder only)
-        # If node_raw_features is set, callers must pass real node IDs via _encode directly
-        B = neighbors.neighbor_ids.shape[0]
-        dummy_nodes = torch.zeros(B, dtype=torch.long, device=neighbors.neighbor_ids.device)
-        return self._encode(dummy_nodes, neighbors, times)
+        if self.node_raw_features is not None:
+            raise ValueError("Use encode_query_nodes with node IDs when GraphMixer has node features")
+        return self._encode(None, neighbors, times)
+
+    def encode_query_nodes(self, nodes, neighbors, times):
+        return self._encode(nodes, neighbors, times)
 
     def score_pairs(self, src_emb: Tensor, dst_emb: Tensor) -> Tensor:
         return self.decoder(src_emb, dst_emb)

@@ -60,20 +60,14 @@ TGEngine refuses the tradeoff:
 
 ## ⚡ Installation
 
-```bash
-pip install tgengine
-```
-
-<details>
-<summary>From source (development)</summary>
+From a Python virtual environment, install the project and run the CLI from the checkout to use the bundled model configurations.
 
 ```bash
 git clone https://github.com/Postroggy/tgengine.git
 cd tgengine
-pip install -e ".[dev]"
+python -m pip install .
+tgengine list-models
 ```
-
-</details>
 
 **Requirements**: Python 3.10+, PyTorch 2.0+, CUDA-capable GPU recommended.
 
