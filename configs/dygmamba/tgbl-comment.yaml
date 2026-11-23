@@ -9,6 +9,7 @@ model:
   n_layers: 2
   K: 32
   batch_endpoints: true
+  short_scan: true
 
 training:
   batch_size: 200

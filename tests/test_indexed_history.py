@@ -1,9 +1,10 @@
+import numpy as np
 import pytest
 import torch
 from torch.nn.functional import pad
 
 from tgengine.core.dataset import TemporalDataset, load_dataset
-from tgengine.core.indexed_history import IndexedHistory
+from tgengine.core.indexed_history import IndexedHistory, _offset_dtype
 from tgengine.core.temporal_graph import TemporalGraph
 from tgengine.engine import Engine, TrainConfig, APEval
 from tgengine.models.dygmamba import DyGMamba
@@ -17,12 +18,19 @@ def data():
                            torch.arange(20).reshape(10, 2).float(), None, 6, 10, 6, 8)
 
 
+def test_indexed_offsets_include_the_csr_end():
+    max_edges = np.iinfo(np.int32).max // 2
+    assert _offset_dtype(2 * max_edges) == np.int32
+    assert _offset_dtype(2 * (max_edges + 1)) == np.int64
+
+
 @pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(
     not torch.cuda.is_available(), reason="CUDA unavailable"))])
 def test_indexed_views_match_histories_and_features(device):
     ds = data()
     train, full, batches = IndexedHistory.from_dataset(ds, 4, 5, device)
     assert train.table is full.table and train.rows.data_ptr() == full.rows.data_ptr()
+    assert train._offsets.dtype == full._offsets.dtype == train.counts.dtype == torch.int32
     for actual, splits in [(train, batches[:1]), (full, batches)]:
         ref = TemporalGraph(6, 5, device)
         ref.preload([b for group in splits for b in group])

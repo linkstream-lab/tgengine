@@ -53,6 +53,10 @@ def _pad_features(values, width):
     return pad(values, (0, width - values.shape[-1])) if width != values.shape[-1] else values
 
 
+def _offset_dtype(num_relations):
+    return np.int32 if num_relations <= np.iinfo(np.int32).max else np.int64
+
+
 class IndexedHistory(TemporalGraph):
     @classmethod
     def from_dataset(cls, ds, batch_size, width, device):
@@ -64,7 +68,8 @@ class IndexedHistory(TemporalGraph):
             raise ValueError("Indexed history requires nonempty chronological events")
         graph = cls(ds.num_nodes, width, device)
         dtype = np.int32 if ds.num_edges <= np.iinfo(np.int32).max else np.int64
-        nodes = np.empty(2 * ds.num_edges, dtype=ds.src.numpy().dtype)
+        num_relations = 2 * ds.num_edges
+        nodes = np.empty(num_relations, dtype=ds.src.numpy().dtype)
         rows = np.empty(nodes.shape, dtype=dtype)
         bounds = (0, ds.train_end, ds.val_end, ds.num_edges)
         src, dst, ts = (col.numpy() for col in (ds.src, ds.dst, ds.time))
@@ -82,10 +87,13 @@ class IndexedHistory(TemporalGraph):
                 right = left + np.repeat(sizes, sizes)
                 nodes[left], nodes[right] = src[first:last], dst[first:last]
                 rows[left] = rows[right] = i + first
-        offsets = np.empty(ds.num_nodes + 1, dtype=np.int64)
+        offset_dtype = _offset_dtype(num_relations)
+        offsets = np.empty(ds.num_nodes + 1, dtype=offset_dtype)
         offsets[0] = 0
         np.cumsum(np.bincount(nodes, minlength=ds.num_nodes), out=offsets[1:])
-        train_counts = np.bincount(nodes[:2 * ds.train_end], minlength=ds.num_nodes)
+        train_counts = np.bincount(nodes[:2 * ds.train_end], minlength=ds.num_nodes).astype(
+            offset_dtype, copy=False,
+        )
         order = nodes.argsort(kind="stable")
         graph._offsets = torch.from_numpy(offsets).to(device)
         graph.rows = torch.from_numpy(rows[order]).to(device)
@@ -116,11 +124,11 @@ class IndexedHistory(TemporalGraph):
         else:
             valid = (nodes >= 0) & (nodes < self.num_nodes)
             n = nodes.long().clamp(0, self.num_nodes - 1)
-            start = self._offsets[n]
+            start = self._offsets[n].long()
             lo = start
             hi = self._offsets[n + 1] if self.counts is None else lo + self.counts[n]
             for _ in range(self.rows.numel().bit_length()):
-                mid = (lo + hi) // 2
+                mid = lo + (hi - lo) // 2
                 before = event_time[self.rows[mid.clamp_max(self.rows.numel() - 1)].long()] < times
                 move = (lo < hi) & before
                 hi = torch.where((lo < hi) & ~before, mid, hi)

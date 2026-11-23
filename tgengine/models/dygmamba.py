@@ -26,13 +26,14 @@ class DyGMamba(TemporalModel):
     )
 
     def __init__(self, d_model: int = 172, d_edge: int = 172, n_layers: int = 2,
-                 K: int = gather_spec.neighbors.k, batch_endpoints: bool = False):
+                 K: int = gather_spec.neighbors.k, batch_endpoints: bool = False,
+                 short_scan: bool = False):
         super().__init__()
         self.gather_spec = replace(self.gather_spec, neighbors=NeighborSpec(k=K))
         self.batch_endpoints = batch_endpoints
         self.time_enc = Time2Vec(d_model)
         self.feat_proj = nn.Linear(d_edge + d_model, d_model)
-        self.encoder = MambaSeqEncoder(d_model, n_layers)
+        self.encoder = MambaSeqEncoder(d_model, n_layers, short_scan=short_scan)
         self.decoder = BilinearDecoder(d_model)
 
     @property

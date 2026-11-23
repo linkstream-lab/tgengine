@@ -97,14 +97,14 @@ if HAS_TRITON:
         if counts is not None:
             hi = start + tl.load(counts + node, mask=has_row, other=0)
         while lo < hi:
-            mid = (lo + hi) // 2
+            mid = lo + (hi - lo) // 2
             time_idx = tl.load(ids + mid) if INDEXED else mid
             before = tl.load(times + time_idx) < query_time
             lo = tl.where(before, mid + 1, lo)
             hi = tl.where(before, hi, mid)
 
         slot = tl.arange(0, BLOCK)
-        idx = lo - K + slot
+        idx = lo.to(tl.int64) - K + slot
         valid = (slot < K) & (idx >= start)
         out = row * K + slot
         neighbor = tl.load(ids + idx, valid, other=-1)

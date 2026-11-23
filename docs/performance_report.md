@@ -1,5 +1,27 @@
 # TGEngine Framework Performance Report
 
+## 短序列 Mamba 与大图索引（2026-11-23）
+
+RTX 4080，tgbl-comment 完整 44,314,507 条事件，三列历史特征。所有行都启用端点合批与 CUDA Graph 重放，使用相同的 FP32 DyGMamba、K=32、batch size 200、随机负样本、初始权重和批次顺序。对训练分段中点的连续窗口测量实际供给、前向、反向及 Adam 更新。[逐窗口指标和算子对照](../benchmarks/results/tgbl-comment-short-scan-4080.json)
+
+| 全图训练路径 | ms/步 | 正事件/s | 建图峰值 MiB | 训练峰值 MiB |
+|---|---:|---:|---:|---:|
+| 上一版端点合批，`d86f388` | 6.12 | 32,655 | 2,818 | 3,123 |
+| 压缩索引，沿用原 Mamba | 6.11 | 32,712 | 2,342 | 2,647 |
+| 压缩索引＋短序列 scan | **5.42** | **36,914** | **2,342** | **2,651** |
+
+每行一个独立进程，取三个 96 步稳定窗口的中位数。末行三个窗口为 5.455、5.418、5.399 ms/步。相对上一版，稳态吞吐提高 **13.0%**，训练峰值降低 **471.2 MiB**。仅压缩索引的时差处在测量波动内。前缀实验还用四个独立进程按 A/B/B/A 顺序交替重复，原生与短序列路径各取六个窗口，分别为 6.111 和 5.391 ms/步。该结果衡量整图加载后的训练步，评估使用原 Mamba 路径。
+
+**索引大小。** 每个节点的 CSR 行偏移和训练可见计数原来各用 64 位。只要双向关联记录总数能用有符号 32 位表示，框架就用 32 位保存这两张表，超出范围自动使用 64 位。在本数据的原始 ID 空间上共少分配 499,216,484 字节（476.09 MiB）。历史截止、同时间戳顺序和训练可见区间均保持一致。
+
+**计算收益。** 在端点合批后的百万事件前缀上，Nsight Systems 记录了八个稳定批次。新 Triton 内核对长度 32 的扫描执行并行前缀计算，同时生成门控输出与反向所需状态。每步两层 scan 的前向设备时间之和从 **1.207 降到 0.440 ms**，供应商反向为 2.954 → 2.943 ms。把层拆开但仍用供应商 scan 的单独对照为 6.042 ms/步，再换 Triton 前向后为 5.391 ms/步。前向替换和拆层的收益以实际整步对照为准。
+
+**适用范围。** `model.short_scan` 默认关闭，tgbl-comment 示例开启。当前专用路径支持 Mamba v1 的 CUDA FP32 训练，序列长度 32、隐藏维度 64、内部通道 128、状态维度 16、卷积宽度与时间步投影秩均为 4。反向复用 mamba-ssm 2.3.2.post1 的 CUDA 扩展；依赖或形状不适用、AMP、评估及推理时使用原路径。参数名和检查点布局沿用原模型。GPU 回归核对三个 scan 输出、输入与参数梯度、Adam 状态、层 hooks 及非连续参数，数值容差为 rtol=2×10⁻⁴、atol=2×10⁻⁵。[实现](../tgengine/nn/short_scan.py) · [测试](../tests/test_short_scan.py)
+
+**未采用的候选。** 直接复用邻居查询返回的端点视图，百万前缀的稳态中位数为 6.0992 → 6.0997 ms/步，保留原有批次接口。两个通道分组大小的自定义反向原型均通过数值对照，但在两层分别计时均未达到每层至少省 0.22 ms 且缩短 15% 的门槛，并增加了用于梯度归约的临时显存。因此正式路径继续使用供应商反向。
+
+复现时，按下文的大图复现步骤准备相同的三列数据，在 tgbl-comment 配置的两个副本中分别设置 `model.short_scan` 为 `false` 和 `true`，在各自进程中运行 `scripts/run_mamba.sh benchmarks/speed/bench_large_graph.py CONFIG --data-root "$DATA_ROOT" --mode replay`。历史版本的端点合批测量使用原生 scan。
+
 ## 同一 Mamba 编码器的端点合批（2026-11-23）
 
 在 tgbl-comment 三列 FP32 工作负载上，源节点、目标节点和负目标节点各有一组独立历史序列。原路径对同一编码器调用三次，每次处理 200 条。启用 `model.batch_endpoints` 后，把这三组沿批维合成 600 条序列，一次编码后按角色拆回。各序列的时间顺序、掩码、正负样本配对及两项损失保持一致。参数和检查点形状相同。该选项默认关闭，仓库的 tgbl-comment 示例已启用；真实 CUDA Mamba 和兼容形状的批次可走此路径。
@@ -13,7 +35,7 @@
 
 此前的百万前缀 Nsight 采集中，按图提交关联八个批次并计入设备执行的尾部，每步设备执行跨度为 6.72 ms，其中 selective scan 前向 1.22 ms、反向 2.95 ms，相邻两次图执行之间空档约 0.017 ms。这给出了优先检查编码器批量大小的依据。上表测量整个改动的墙钟收益，尚未单独归因到某个 kernel。
 
-为复现，在 tgbl-comment 配置的两份副本中分别设置 `model.batch_endpoints` 为 `false` 和 `true`，对同一数据目录各运行 `scripts/run_mamba.sh benchmarks/speed/bench_large_graph.py CONFIG --data-root "$DATA_ROOT" --mode replay`。固定输入的真实 CUDA 测试对照逐角色编码与合批编码的预测、梯度、参数及 Adam 状态，并检查末批与检查点恢复。成对构造邻居特征的模型需要单独分析其角色依赖。[回归测试](../tests/test_indexed_history.py)
+复现本节时使用提交 `d86f388` 的配置和代码。在配置的两份副本中分别设置 `model.batch_endpoints` 为 `false` 和 `true`，对同一数据目录各运行 `scripts/run_mamba.sh benchmarks/speed/bench_large_graph.py CONFIG --data-root "$DATA_ROOT" --mode replay`。固定输入的真实 CUDA 测试对照逐角色编码与合批编码的预测、梯度、参数及 Adam 状态，并检查末批与检查点恢复。成对构造邻居特征的模型需要单独分析其角色依赖。[回归测试](../tests/test_indexed_history.py)
 
 ## 真实大图上的 Mamba 训练（2026-11-23）
 
@@ -58,7 +80,7 @@ CPU 和 CUDA 上，索引返回的 ID、时间、掩码、特征逐元素等于�
 
 ### 复现
 
-使用兼容的 CUDA Mamba 与 causal-conv1d 环境。scnu 通过项目的 glibc 2.39 启动器运行，测试环境为 PyTorch 2.9.1+cu128、驱动 570.172.08。两侧使用相同的 causal-conv1d CUDA 扩展及匹配的 cuDNN 9，均设置 OMP_NUM_THREADS=4。先为每个特征组合创建独立数据目录；首 100 万条加 `--events 1000000`，单列加 `--features words`。在单列配置中设置 `data.edge_columns: [words]`。以下基线命令使用提交 `35d4db5` 的配置，或在新配置的副本中设置 `model.batch_endpoints: false`。执行前选定目标卡并设置 DATA_ROOT 和 RAW_CSV。
+使用兼容的 CUDA Mamba 与 causal-conv1d 环境。scnu 通过项目的 glibc 2.39 启动器运行，测试环境为 PyTorch 2.9.1+cu128、驱动 570.172.08。两侧使用相同的 causal-conv1d CUDA 扩展及匹配的 cuDNN 9，均设置 OMP_NUM_THREADS=4。先为每个特征组合创建独立数据目录；首 100 万条加 `--events 1000000`，单列加 `--features words`。在单列配置中设置 `data.edge_columns: [words]`。以下基线命令使用提交 `35d4db5` 的代码和配置。执行前选定目标卡并设置 DATA_ROOT 和 RAW_CSV。
 
 ```bash
 python benchmarks/speed/prepare_comment.py "$RAW_CSV" "$DATA_ROOT/tgbl-comment/events_edgelist.csv"

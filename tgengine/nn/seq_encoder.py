@@ -67,7 +67,7 @@ class MambaSeqEncoder(SequenceEncoder):
     """
 
     def __init__(self, d_model: int, n_layers: int = 2, d_state: int = 16,
-                 d_conv: int = 4, expand: int = 2):
+                 d_conv: int = 4, expand: int = 2, short_scan: bool = False):
         super().__init__()
         self.d_model = d_model
         self.n_layers = n_layers
@@ -80,8 +80,17 @@ class MambaSeqEncoder(SequenceEncoder):
         if torch.cuda.is_available():
             try:
                 from mamba_ssm import Mamba  # type: ignore[import-untyped]
+                mamba_layer = Mamba
+                if short_scan:
+                    try:
+                        from .short_scan import ShortScanMamba, available
+
+                        if available():
+                            mamba_layer = ShortScanMamba
+                    except ImportError:
+                        pass
                 self.mamba_layers = nn.ModuleList([
-                    Mamba(d_model, d_state=d_state, d_conv=d_conv, expand=expand)
+                    mamba_layer(d_model, d_state=d_state, d_conv=d_conv, expand=expand)
                     for _ in range(n_layers)
                 ])
                 self.mamba_norm = nn.LayerNorm(d_model)
