@@ -1,0 +1,12 @@
+data:
+  dataset: reddit
+  root: datasets
+
+model:
+  name: feature_mlp
+  K: 64
+  hidden_dim: 32
+
+training:
+  batch_size: 200
+  replay_batches: true

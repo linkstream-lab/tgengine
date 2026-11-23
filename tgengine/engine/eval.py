@@ -41,6 +41,40 @@ class EvalProtocol(ABC):
         ...
 
 
+def _coalesce_pairs(batches, limit):
+    """Combine independent inference examples after their negatives have been sampled."""
+    group = []
+    size = 0
+
+    def merge():
+        if len(group) == 1:
+            yield group[0]
+            return
+        fields = {}
+        for name in vars(group[0]):
+            values = [getattr(batch, name) for batch in group]
+            if all(value is None for value in values):
+                continue
+            if any(value is None for value in values) or any(
+                v.shape[1:] != values[0].shape[1:] or v.dtype != values[0].dtype
+                or v.device != values[0].device for v in values
+            ):
+                yield from group
+                return
+            fields[name] = torch.cat(values)
+        yield RawBatch(**fields)
+
+    for batch in batches:
+        if group and size + batch.batch_size > limit:
+            yield from merge()
+            group.clear()
+            size = 0
+        group.append(batch)
+        size += batch.batch_size
+    if group:
+        yield from merge()
+
+
 class APEval(EvalProtocol):
     """Standard Average Precision evaluation (1 pos + 1 neg per edge).
 
@@ -57,7 +91,11 @@ class APEval(EvalProtocol):
         all_neg_scores = []
 
         with torch.no_grad():
-            for raw_batch in eval_batches:
+            batches = eval_batches
+            limit = getattr(model, "eval_block_size", None)
+            if limit and all(batch.neg is not None for batch in eval_batches):
+                batches = _coalesce_pairs(eval_batches, limit)
+            for raw_batch in batches:
                 if neg_strategy is not None and raw_batch.neg is None:
                     neg = neg_strategy.sample(raw_batch.src, raw_batch.dst,
                                               raw_batch.time, graph,

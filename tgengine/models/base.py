@@ -116,6 +116,8 @@ class TemporalModel(nn.Module, ABC):
     the Engine calls forward() directly — encode() is never called.
     """
 
+    supports_batch_replay: bool = False
+    uses_raw_features: bool = True
     gather_spec: GatherSpec = GatherSpec()
 
     def encode(self, batch: PreparedBatch) -> EmbeddingBundle:

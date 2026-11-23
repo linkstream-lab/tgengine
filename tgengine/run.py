@@ -31,6 +31,7 @@ def _check_keys(section: str, options: dict, allowed) -> None:
 def _model_class(name):
     from tgengine.models.dygformer import DyGFormer
     from tgengine.models.dygmamba import DyGMamba
+    from tgengine.models.feature_mlp import TemporalFeatureMLP
     from tgengine.models.freedyg import FreeDyG
     from tgengine.models.graphmixer import GraphMixer
     from tgengine.models.tgn import TGN
@@ -40,6 +41,7 @@ def _model_class(name):
         "graphmixer": GraphMixer,
         "dygmamba": DyGMamba,
         "freedyg": FreeDyG,
+        "feature_mlp": TemporalFeatureMLP,
         "tgn": TGN,
     }
     if name not in registry:
@@ -57,12 +59,13 @@ def _build_neg_strategy(cfg: dict, dataset_info: dict, device: str):
     name = cfg.get("name", "random")
     num_nodes = dataset_info["num_nodes"]
 
+    valid_dst = dataset_info.get("valid_dst_nodes")
+    if valid_dst is not None and (name == "random" or cfg.get("mix_random", 0.0)):
+        valid_dst = valid_dst.to(device)
     if name == "random":
-        valid_dst = dataset_info.get("valid_dst_nodes")
         return RandomNegative(num_nodes, valid_dst_nodes=valid_dst)
     elif name == "in_batch":
         mix_random = cfg.get("mix_random", 0.0)
-        valid_dst = dataset_info.get("valid_dst_nodes")
         return InBatchNegative(num_nodes, mix_random=mix_random,
                                valid_dst_nodes=valid_dst)
     elif name == "historical":
@@ -147,7 +150,7 @@ def train_from_config(cfg: dict) -> dict[str, float]:
         torch.cuda.synchronize(device)
         torch.cuda.reset_peak_memory_stats(device)
     start = perf_counter()
-    ds = load_dataset(data_cfg["dataset"], data_cfg.get("root", "."))
+    ds = load_dataset(data_cfg["dataset"], data_cfg.get("root", "."), load_features=cls.uses_raw_features)
     train_dst = ds.dst[:ds.train_end]
     valid_dst_nodes = torch.unique(train_dst)
     dataset_info: dict[str, Any] = {
@@ -162,7 +165,8 @@ def train_from_config(cfg: dict) -> dict[str, float]:
             eval_cfg = {"name": "mrr"}
             print("  Auto-selected MRR eval (fixed negative candidates detected)")
 
-    model_cfg.setdefault("d_edge", ds.edge_feat_dim)
+    if "d_edge" in inspect.signature(cls).parameters:
+        model_cfg.setdefault("d_edge", ds.edge_feat_dim)
     if name in ("dygformer", "tgn"):
         model_cfg.setdefault("num_nodes", ds.num_nodes)
     if name == "dygformer":

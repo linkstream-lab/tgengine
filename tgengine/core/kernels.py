@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import math
 import os
 from pathlib import Path
 
@@ -85,47 +84,31 @@ except ImportError:
 if HAS_TRITON:
 
     @triton.jit
-    def _temporal_recent_k_kernel(
-        offsets_ptr,
-        nbr_times_ptr,
-        query_nodes_ptr,
-        query_times_ptr,
-        out_csr_idx_ptr,
-        out_mask_ptr,
-        K: tl.constexpr,
-        MAX_SEARCH_STEPS: tl.constexpr,
-    ):
-        query_idx = tl.program_id(0)
+    def _temporal_recent_k_kernel(offsets, times, ids, nodes, query_times, out_ids, out_times,
+                                  out_mask, out_idx, num_nodes, K: tl.constexpr, BLOCK: tl.constexpr,
+                                  WITH_FEATURES: tl.constexpr):
+        row = tl.program_id(0)
+        node = tl.load(nodes + row)
+        query_time = tl.load(query_times + row)
+        has_row = (node >= 0) & (node < num_nodes)
+        start = tl.load(offsets + node, mask=has_row, other=0)
+        lo = start
+        hi = tl.load(offsets + node + 1, mask=has_row, other=0)
+        while lo < hi:
+            mid = (lo + hi) // 2
+            before = tl.load(times + mid) < query_time
+            lo = tl.where(before, mid + 1, lo)
+            hi = tl.where(before, hi, mid)
 
-        node = tl.load(query_nodes_ptr + query_idx).to(tl.int64)
-        query_time = tl.load(query_times_ptr + query_idx)
-
-        start = tl.load(offsets_ptr + node)
-        end = tl.load(offsets_ptr + node + 1)
-        seg_len = end - start
-
-        lo = tl.zeros([], dtype=tl.int64)
-        hi = seg_len
-        for _ in range(MAX_SEARCH_STEPS):
-            active = lo < hi
-            mid = tl.where(active, (lo + hi) // 2, lo)
-            t = tl.load(nbr_times_ptr + start + mid)
-            lo = tl.where(active & (t < query_time), mid + 1, lo)
-            hi = tl.where(active & (t >= query_time), mid, hi)
-
-        valid_count = lo
-        take = tl.minimum(valid_count, K)
-
-        slot_offsets = tl.arange(0, K)
-        pos_in_window = slot_offsets - (K - take)
-        is_valid = (pos_in_window >= 0) & (pos_in_window < take)
-
-        csr_idx = start + valid_count - take + pos_in_window
-        safe_csr_idx = tl.maximum(csr_idx, tl.zeros([K], dtype=tl.int64))
-
-        out_base = query_idx * K
-        tl.store(out_csr_idx_ptr + out_base + slot_offsets, safe_csr_idx)
-        tl.store(out_mask_ptr + out_base + slot_offsets, is_valid.to(tl.int32))
+        slot = tl.arange(0, BLOCK)
+        idx = lo - K + slot
+        valid = (slot < K) & (idx >= start)
+        out = row * K + slot
+        tl.store(out_ids + out, tl.load(ids + idx, valid, other=-1), slot < K)
+        tl.store(out_times + out, tl.load(times + idx, valid, other=0.0), slot < K)
+        tl.store(out_mask + out, valid, slot < K)
+        if WITH_FEATURES:
+            tl.store(out_idx + out, tl.where(valid, idx, 0), slot < K)
 
 
 # ============================================================================
@@ -230,49 +213,22 @@ def triton_temporal_recent_k(
     query_times: Tensor,
     k: int,
 ) -> tuple[Tensor, Tensor, Tensor, Tensor]:
-    """Triton binary search + PyTorch gather."""
-    N = query_nodes.shape[0]
-    d_edge = nbr_feats.shape[1] if nbr_feats.dim() == 2 else 0
-    device = query_nodes.device
+    """Search frozen CSR rows and read just the requested columns."""
+    n = query_nodes.numel()
+    width = nbr_feats.size(1)
+    ids = nbr_ids.new_empty((n, k))
+    times = nbr_times.new_empty((n, k))
+    mask = torch.empty((n, k), device=query_nodes.device, dtype=torch.bool)
+    if n == 0 or nbr_ids.numel() == 0:
+        return ids.fill_(-1), times.zero_(), nbr_feats.new_zeros((n, k, width)), mask.zero_()
 
-    query_nodes_i64 = query_nodes.to(torch.int64).contiguous()
-    query_times_f64 = query_times.to(torch.float64).contiguous()
-
-    if N == 0:
-        out_ids = torch.full((N, k), -1, dtype=torch.int32, device=device)
-        out_times = torch.zeros(N, k, dtype=torch.float64, device=device)
-        out_feats = torch.zeros(N, k, d_edge, dtype=torch.float32, device=device)
-        out_mask = torch.zeros(N, k, dtype=torch.bool, device=device)
-        return out_ids, out_times, out_feats, out_mask
-
-    k_padded = 1 << int(math.ceil(math.log2(max(k, 1))))
-
-    csr_idx = torch.zeros(N, k_padded, dtype=torch.int64, device=device)
-    mask_i32 = torch.zeros(N, k_padded, dtype=torch.int32, device=device)
-
-    max_deg = int((offsets[1:] - offsets[:-1]).max().item())
-    max_search_steps = max(int(math.ceil(math.log2(max(max_deg, 1)))) + 1, 1)
-
-    grid = (N,)
-    _temporal_recent_k_kernel[grid](
-        offsets, nbr_times, query_nodes_i64, query_times_f64,
-        csr_idx, mask_i32,
-        K=k_padded, MAX_SEARCH_STEPS=max_search_steps,
-    )
-
-    if k_padded != k:
-        offset = k_padded - k
-        csr_idx = csr_idx[:, offset:].contiguous()
-        mask_i32 = mask_i32[:, offset:].contiguous()
-
-    mask = mask_i32.bool()
-    flat_idx = csr_idx.reshape(-1)
-    out_ids = nbr_ids[flat_idx].reshape(N, k)
-    out_times = nbr_times[flat_idx].reshape(N, k)
-    out_feats = nbr_feats[flat_idx].reshape(N, k, d_edge)
-
-    out_ids = out_ids.masked_fill(~mask, -1)
-    out_times = out_times.masked_fill(~mask, 0.0)
-    out_feats = out_feats.masked_fill(~mask.unsqueeze(-1), 0.0)
-
-    return out_ids, out_times, out_feats, mask
+    indices = offsets.new_empty((n, k)) if width else offsets
+    with torch.cuda.device(query_nodes.device):
+        _temporal_recent_k_kernel[(n,)](
+            offsets, nbr_times, nbr_ids, query_nodes.long().contiguous(),
+            query_times.double().contiguous(), ids, times, mask, indices,
+            offsets.numel() - 1, k, triton.next_power_of_2(k), bool(width),
+        )
+    features = (nbr_feats[indices].masked_fill(~mask.unsqueeze(-1), 0.0) if width
+                else nbr_feats.new_empty((n, k, 0)))
+    return ids, times, features, mask

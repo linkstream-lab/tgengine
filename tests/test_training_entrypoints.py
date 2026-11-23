@@ -24,7 +24,7 @@ def dataset(monkeypatch):
         inductive_edges={"src": torch.tensor([0]), "dst": torch.tensor([4]),
                          "time": torch.tensor([2.]), "edge_feat": torch.ones(1, 4)},
     )
-    monkeypatch.setattr("tgengine.core.dataset.load_dataset", lambda *args: ds)
+    monkeypatch.setattr("tgengine.core.dataset.load_dataset", lambda *args, **kwargs: ds)
     return ds
 
 

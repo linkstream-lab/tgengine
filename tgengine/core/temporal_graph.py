@@ -6,7 +6,7 @@ from typing import Optional
 import torch
 from torch import Tensor
 
-from .batch import NeighborData
+from .batch import NeighborData, RawBatch
 from . import kernels as _kernels
 from .kernels import (
     cuda_temporal_recent_k, cuda_temporal_recent_2hop, cuda_co_neighbor_count,
@@ -21,10 +21,10 @@ class Snapshot:
     CSR is immutable after freeze — only overflow state needs saving.
     """
 
-    overflow_ids: Tensor
-    overflow_times: Tensor
-    overflow_feats: Tensor
-    overflow_write_pos: Tensor
+    overflow_ids: Optional[Tensor]
+    overflow_times: Optional[Tensor]
+    overflow_feats: Optional[Tensor]
+    overflow_write_pos: Optional[Tensor]
     num_edges: int
 
 
@@ -32,7 +32,7 @@ class TemporalGraph:
     """GPU-resident temporal graph with CSR + overflow storage.
 
     Two-phase lifecycle:
-      1. Build: advance() accumulates edges into CPU lists.
+      1. Build: advance() buffers edge tensors on CPU until freeze.
       2. Freeze: freeze_csr() sorts and compresses into GPU CSR tensors.
       3. Query: recent() uses searchsorted on CSR, merging overflow if present.
 
@@ -67,11 +67,7 @@ class TemporalGraph:
         self.overflow_size = overflow_size
         self._num_edges = 0
 
-        # Build phase: accumulate edges in CPU lists
-        self._build_from: list[int] = []
-        self._build_to: list[int] = []
-        self._build_time: list[float] = []
-        self._build_feat: list[Tensor] = []
+        self._pending: list[RawBatch] = []
         self._frozen = False
 
         # CSR tensors (populated by freeze_csr)
@@ -85,6 +81,14 @@ class TemporalGraph:
         self._ov_times: Optional[Tensor] = None
         self._ov_feats: Optional[Tensor] = None
         self._ov_write_pos: Optional[Tensor] = None
+
+    @property
+    def supports_topology_replay(self) -> bool:
+        return self.device.type == "cuda" and self._use_triton and _kernels.HAS_TRITON and self._ov_ids is None
+
+    def _native_stream_available(self) -> bool:
+        # The native extension launches on stream zero, including previously built binaries.
+        return _kernels.HAS_CUDA_EXT and torch.cuda.current_stream(self.device).cuda_stream == 0
 
     def _ensure_overflow(self):
         if self._ov_ids is not None:
@@ -104,23 +108,14 @@ class TemporalGraph:
     def advance(self, src: Tensor, dst: Tensor, time: Tensor, edge_feat: Optional[Tensor] = None):
         """Append undirected edges. Pre-freeze: accumulate to lists. Post-freeze: overflow buffer."""
         B = src.shape[0]
-        if edge_feat is None:
-            edge_feat = torch.zeros((B, self.edge_feat_dim), device=self.device)
-
         if not self._frozen:
-            s = src.cpu().tolist()
-            d = dst.cpu().tolist()
-            t = time.cpu().tolist()
-            self._build_from.extend(s)
-            self._build_from.extend(d)
-            self._build_to.extend(d)
-            self._build_to.extend(s)
-            self._build_time.extend(t)
-            self._build_time.extend(t)
-            feat_cpu = edge_feat.cpu()
-            self._build_feat.append(feat_cpu)
-            self._build_feat.append(feat_cpu)
+            self._pending.append(RawBatch(
+                src=src.to("cpu", copy=True), dst=dst.to("cpu", copy=True),
+                time=time.to("cpu", copy=True), edge_feat=None if edge_feat is None else edge_feat.cpu(),
+            ))
         else:
+            if edge_feat is None:
+                edge_feat = torch.zeros((B, self.edge_feat_dim), device=self.device)
             self._ensure_overflow()
             all_from = torch.cat([src, dst])
             all_to = torch.cat([dst, src])
@@ -130,57 +125,71 @@ class TemporalGraph:
 
         self._num_edges += B
 
+    def preload(self, batches: list[RawBatch]):
+        """Build immutable history from chronological batches, preserving tie order within each batch."""
+        n = sum(batch.batch_size for batch in batches)
+        if n and self.device.type == "cuda" and not self._pending and not self._frozen:
+            device = torch.empty(0, device=self.device).device
+            # Sorting needs temporary indices, one event-feature table and the final two-sided CSR.
+            required = n * (256 + 12 * self.edge_feat_dim) + 24 * (self.num_nodes + 1)
+            if required < torch.cuda.mem_get_info(device)[0] and all(
+                b.src.device == device and b.dst.device == device and b.time.device == device
+                and (b.edge_feat is None or b.edge_feat.device == device) for b in batches
+            ):
+                try:
+                    self._build_csr(batches, device)
+                except torch.cuda.OutOfMemoryError:
+                    pass
+                else:
+                    self._num_edges = n
+                    return
+        for batch in batches:
+            self.advance(batch.src, batch.dst, batch.time, batch.edge_feat)
+        self.freeze_csr()
+
     def freeze_csr(self):
-        """Convert accumulated edges into sorted CSR tensors on GPU."""
-        n_edges = len(self._build_from)
-        if n_edges == 0:
-            self._offsets = torch.zeros(self.num_nodes + 1, dtype=torch.int64, device=self.device)
-            self._nbr_ids = torch.empty(0, dtype=torch.int32, device=self.device)
-            self._nbr_times = torch.empty(0, dtype=torch.float64, device=self.device)
-            self._nbr_feats = torch.empty(0, self.edge_feat_dim, dtype=torch.float32, device=self.device)
-            self._frozen = True
-            self._build_from = []
-            self._build_to = []
-            self._build_time = []
-            self._build_feat = []
-            return
+        """Freeze accumulated events into a time-sorted CSR on the graph device."""
+        if not self._frozen:
+            self._build_csr(self._pending, torch.device("cpu"))
+            self._pending.clear()
 
-        from_t = torch.tensor(self._build_from, dtype=torch.int64)
-        to_t = torch.tensor(self._build_to, dtype=torch.int32)
-        time_t = torch.tensor(self._build_time, dtype=torch.float64)
-        if self._build_feat:
-            feat_t = torch.cat(self._build_feat, dim=0)  # (n_edges, d_edge)
+    def _build_csr(self, batches: list[RawBatch], device: torch.device):
+        sizes = [b.batch_size for b in batches]
+        n = sum(sizes)
+        if n:
+            sources = torch.cat([x for b in batches for x in (b.src, b.dst)]).long()
+            neighbors = torch.cat([x for b in batches for x in (b.dst, b.src)]).int()
+            times = torch.cat([b.time for b in batches]).double()
+            event_ids = torch.arange(n, device=device).split(sizes)
+            event_ids = torch.cat([x for chunk in event_ids for x in (chunk, chunk)])
+            perm = torch.argsort(times[event_ids], stable=True)
+            perm = perm[torch.argsort(sources[perm], stable=True)]
+            ordered_events = event_ids[perm]
+            counts = torch.bincount(sources, minlength=self.num_nodes)
+            if counts.numel() != self.num_nodes:
+                raise ValueError("Event node ID exceeds the graph size")
+            offsets = torch.cat((counts.new_zeros(1), counts.cumsum(0)))
+            ids = neighbors[perm]
+            times = times[ordered_events]
+            if self.edge_feat_dim:
+                features = torch.cat([
+                    b.edge_feat if b.edge_feat is not None else
+                    torch.zeros((b.batch_size, self.edge_feat_dim), device=device)
+                    for b in batches
+                ])[ordered_events]
+            else:
+                features = torch.empty((2 * n, 0), device=device)
         else:
-            feat_t = torch.zeros(n_edges, self.edge_feat_dim, dtype=torch.float32)
-
-        # Sort by (from_node, time): stable sort by time first, then by node
-        perm = torch.argsort(time_t, stable=True)
-        perm = perm[torch.argsort(from_t[perm], stable=True)]
-
-        from_sorted = from_t[perm]
-        to_sorted = to_t[perm]
-        time_sorted = time_t[perm]
-        feat_sorted = feat_t[perm]
-
-        # Build CSR offsets
-        counts = torch.zeros(self.num_nodes, dtype=torch.int64)
-        counts.scatter_add_(0, from_sorted, torch.ones(n_edges, dtype=torch.int64))
-        offsets = torch.zeros(self.num_nodes + 1, dtype=torch.int64)
-        offsets[1:] = counts.cumsum(0)
-
-        # Move to GPU
-        self._offsets = offsets.to(self.device)
-        self._nbr_ids = to_sorted.to(self.device)
-        self._nbr_times = time_sorted.to(self.device)
-        self._nbr_feats = feat_sorted.to(self.device)
-
+            offsets = torch.zeros(self.num_nodes + 1, dtype=torch.long, device=device)
+            ids = torch.empty(0, dtype=torch.int32, device=device)
+            times = torch.empty(0, dtype=torch.float64, device=device)
+            features = torch.empty((0, self.edge_feat_dim), device=device)
+        self._offsets, self._nbr_ids, self._nbr_times, self._nbr_feats = (
+            offsets.to(self.device), ids.to(self.device), times.to(self.device), features.to(self.device)
+        )
         self._frozen = True
-        self._build_from = []
-        self._build_to = []
-        self._build_time = []
-        self._build_feat = []
 
-    def recent(self, nodes: Tensor, times: Tensor, k: int) -> NeighborData:
+    def recent(self, nodes: Tensor, times: Tensor, k: int, *, include_edge_feat: bool = True) -> NeighborData:
         """Get most recent k neighbors before query time using searchsorted on CSR."""
         if not self._frozen:
             self.freeze_csr()
@@ -188,40 +197,30 @@ class TemporalGraph:
         N = nodes.shape[0]
         device = self.device
 
-        # Fused kernel fast path: only when no overflow, on CUDA, and non-empty
-        if self._use_triton and self._ov_ids is None and N > 0 and device.type == "cuda":
-            safe_nodes = nodes.clamp(min=0)
-            is_padding = nodes < 0
-            query_nodes = safe_nodes.masked_fill(is_padding, 0).to(torch.int64)
-            query_times = times.to(torch.float64)
+        features = self._nbr_feats if include_edge_feat else self._nbr_feats[:, :0]
 
-            if _kernels.HAS_CUDA_EXT:
+        if (self._use_triton and N > 0 and device.type == "cuda"
+                and (_kernels.HAS_TRITON or self._native_stream_available())):
+            if (include_edge_feat or not _kernels.HAS_TRITON) and self._native_stream_available():
+                # No timestamp precedes -inf, so padding queries produce an empty CSR window.
                 out_ids, out_times, out_feats, out_mask = cuda_temporal_recent_k(
-                    self._offsets, self._nbr_times, self._nbr_ids, self._nbr_feats,
-                    query_nodes, query_times, k,
+                    self._offsets, self._nbr_times, self._nbr_ids, features,
+                    nodes.clamp_min(0), times.double().masked_fill(nodes < 0, -float("inf")), k,
                 )
             else:
                 out_ids, out_times, out_feats, out_mask = triton_temporal_recent_k(
-                    self._offsets, self._nbr_times, self._nbr_ids, self._nbr_feats,
-                    query_nodes, query_times, k,
+                    self._offsets, self._nbr_times, self._nbr_ids, features, nodes, times, k,
                 )
-            # Zero out padding node results
-            if is_padding.any():
-                pad_mask = is_padding.unsqueeze(1).expand_as(out_mask)
-                out_ids = out_ids.masked_fill(pad_mask, self.PADDING_ID)
-                out_times = out_times.masked_fill(pad_mask, 0.0)
-                out_feats = out_feats.masked_fill(pad_mask.unsqueeze(-1), 0.0)
-                out_mask = out_mask & ~pad_mask
-
+            if self._ov_ids is not None:
+                out_ids, out_times, out_feats, out_mask = self._merge_overflow(
+                    nodes, times, k, out_ids, out_times, out_feats, out_mask
+                )
             return NeighborData(
                 neighbor_ids=out_ids,
                 timestamps=out_times,
                 edge_feats=out_feats,
                 mask=out_mask,
             )
-
-        N = nodes.shape[0]
-        device = self.device
 
         # Clamp padding node IDs to 0 for safe indexing (they'll get masked out)
         safe_nodes = nodes.clamp(min=0)
@@ -236,7 +235,7 @@ class TemporalGraph:
         max_deg = int((ends - starts).max().item()) if N > 0 else 0
 
         if max_deg == 0 and self._ov_ids is None:
-            return self._empty_neighbor_data(N, k, device)
+            return self._empty_neighbor_data(N, k, device, features.size(1))
 
         # Build per-node time segments and searchsorted
         if max_deg > 0:
@@ -258,12 +257,12 @@ class TemporalGraph:
 
             # Gather the last `csr_take` entries before insert_pos
             out_ids, out_times, out_feats, out_mask = self._gather_csr_window(
-                nodes, starts, csr_counts, csr_take, k, N
+                features, starts, csr_counts, csr_take, k, N
             )
         else:
             out_ids = torch.full((N, k), self.PADDING_ID, dtype=torch.int32, device=device)
             out_times = torch.zeros(N, k, dtype=torch.float64, device=device)
-            out_feats = torch.zeros(N, k, self.edge_feat_dim, dtype=torch.float32, device=device)
+            out_feats = torch.zeros(N, k, features.size(1), dtype=torch.float32, device=device)
             out_mask = torch.zeros(N, k, dtype=torch.bool, device=device)
 
         # Merge overflow if present
@@ -279,7 +278,7 @@ class TemporalGraph:
             mask=out_mask,
         )
 
-    def _gather_csr_window(self, nodes, starts, csr_counts, csr_take, k, N):
+    def _gather_csr_window(self, features, starts, csr_counts, csr_take, k, N):
         """Gather the most recent `csr_take` neighbors from CSR, right-aligned in k slots."""
         device = self.device
 
@@ -296,7 +295,7 @@ class TemporalGraph:
 
         out_ids = self._nbr_ids[abs_idx]
         out_times = self._nbr_times[abs_idx]
-        out_feats = self._nbr_feats[abs_idx]
+        out_feats = features[abs_idx]
 
         out_ids = out_ids.masked_fill(~valid, self.PADDING_ID)
         out_times = out_times.masked_fill(~valid, 0.0)
@@ -306,95 +305,59 @@ class TemporalGraph:
 
     def _merge_overflow(self, nodes, times, k, csr_ids, csr_times, csr_feats, csr_mask):
         """Merge CSR results with overflow ring buffer entries."""
-        N = nodes.shape[0]
-        device = self.device
-        OB = self.overflow_size
         safe_nodes = nodes.clamp(min=0)
+        # Read the ring in insertion order so equal timestamps survive a wrap in order.
+        rows = safe_nodes[:, None]
+        slots = (self._ov_write_pos[rows] + torch.arange(self.overflow_size, device=self.device)) % self.overflow_size
+        ov_ids = self._ov_ids[rows, slots]
+        ov_times = self._ov_times[rows, slots]
+        ov_feats = self._ov_feats[:, :, :csr_feats.size(-1)][rows, slots]
+        ov_valid = (nodes[:, None] >= 0) & (ov_ids != self.PADDING_ID) & (ov_times < times.unsqueeze(1))
 
-        ov_ids = self._ov_ids[safe_nodes]       # (N, OB)
-        ov_times = self._ov_times[safe_nodes]   # (N, OB)
-        ov_feats = self._ov_feats[safe_nodes]   # (N, OB, d)
-
-        # Valid overflow: not padding AND time < query
-        ov_valid = (ov_ids != self.PADDING_ID) & (ov_times < times.unsqueeze(1))
-
-        # Count valid overflow per node
-        ov_count = ov_valid.sum(dim=1)  # (N,)
-        if ov_count.sum() == 0:
-            return csr_ids, csr_times, csr_feats, csr_mask
-
-        # Concatenate CSR + overflow, sort by time, take last k
-        all_ids = torch.cat([csr_ids, ov_ids], dim=1)        # (N, k+OB)
+        all_ids = torch.cat([csr_ids, ov_ids], dim=1)
         all_times = torch.cat([csr_times, ov_times], dim=1)
         all_feats = torch.cat([csr_feats, ov_feats], dim=1)
         all_mask = torch.cat([csr_mask, ov_valid], dim=1)
 
-        # Set invalid entries to -inf time so they sort first (and get dropped)
         sort_times = all_times.masked_fill(~all_mask, -float('inf'))
-        _, sort_idx = sort_times.sort(dim=1)  # ascending
-
-        # Gather sorted
-        all_ids = torch.gather(all_ids, 1, sort_idx)
-        all_times = torch.gather(all_times, 1, sort_idx)
-        all_feats = torch.gather(all_feats, 1, sort_idx.unsqueeze(-1).expand(-1, -1, self.edge_feat_dim))
-        all_mask = torch.gather(all_mask, 1, sort_idx)
-
-        # Take last k (most recent)
-        total = all_ids.shape[1]
-        out_ids = all_ids[:, total - k:]
-        out_times = all_times[:, total - k:]
-        out_feats = all_feats[:, total - k:]
-        out_mask = all_mask[:, total - k:]
-
+        latest = sort_times.argsort(dim=1, stable=True)[:, -k:]
+        out_mask = all_mask.gather(1, latest)
+        out_ids = all_ids.gather(1, latest).masked_fill(~out_mask, self.PADDING_ID)
+        out_times = all_times.gather(1, latest).masked_fill(~out_mask, 0.0)
+        out_feats = all_feats.gather(1, latest.unsqueeze(-1).expand(-1, -1, csr_feats.size(-1)))
+        out_feats = out_feats.masked_fill(~out_mask.unsqueeze(-1), 0.0)
         return out_ids, out_times, out_feats, out_mask
 
     def _append_overflow(self, from_nodes: Tensor, to_nodes: Tensor, time: Tensor, feat: Tensor):
         """Append directed edges to overflow ring buffer."""
-        device = self.device
-        n = from_nodes.shape[0]
-        B = self.overflow_size
+        if not from_nodes.numel():
+            return
+        capacity = self.overflow_size
+        perm = from_nodes.argsort(stable=True)
+        nodes = from_nodes[perm].long()
+        groups, inv, counts = torch.unique_consecutive(nodes, return_inverse=True, return_counts=True)
+        # Keep the newest capacity events per node and continue at its current write cursor.
+        retained = counts.clamp_max(capacity)
+        first_kept = counts.cumsum(0) - retained
+        positions = torch.arange(nodes.numel(), device=nodes.device) - first_kept[inv]
+        keep = torch.nonzero(positions >= 0).flatten()
+        rows = perm[keep]
+        writers = nodes[keep]
+        slots = (self._ov_write_pos[writers] + positions[keep]) % capacity
+        self._ov_ids[writers, slots] = to_nodes[rows].int()
+        self._ov_times[writers, slots] = time[rows].double()
+        self._ov_feats[writers, slots] = feat[rows]
+        self._ov_write_pos[groups] += retained
 
-        sort_key = from_nodes.long() * (int(time.max().item()) + 2) + torch.arange(n, device=device)
-        perm = sort_key.argsort(stable=True)
-
-        s_from = from_nodes[perm]
-        s_to = to_nodes[perm]
-        s_time = time[perm]
-        s_feat = feat[perm]
-
-        _, inv, cnts = torch.unique_consecutive(s_from.long(), return_inverse=True, return_counts=True)
-        group_start = torch.cat([torch.zeros(1, dtype=torch.int64, device=device), cnts.cumsum(0)[:-1]])
-        event_offset = torch.arange(n, device=device) - group_start[inv]
-
-        keep = event_offset >= (cnts[inv] - B)
-        s_from = s_from[keep]
-        s_to = s_to[keep]
-        s_time = s_time[keep]
-        s_feat = s_feat[keep]
-
-        n_kept = s_from.shape[0]
-        _, inv2, cnts2 = torch.unique_consecutive(s_from.long(), return_inverse=True, return_counts=True)
-        gs2 = torch.cat([torch.zeros(1, dtype=torch.int64, device=device), cnts2.cumsum(0)[:-1]])
-        kept_offset = torch.arange(n_kept, device=device) - gs2[inv2]
-
-        write_idx = (self._ov_write_pos[s_from] + kept_offset) % B
-
-        self._ov_ids[s_from, write_idx] = s_to.to(torch.int32)
-        self._ov_times[s_from, write_idx] = s_time.to(torch.float64)
-        self._ov_feats[s_from, write_idx] = s_feat
-
-        ones = torch.ones(n_kept, dtype=torch.int64, device=device)
-        self._ov_write_pos.scatter_add_(0, s_from.long(), ones)
-
-    def _empty_neighbor_data(self, N, k, device):
+    def _empty_neighbor_data(self, N, k, device, feat_dim):
         return NeighborData(
             neighbor_ids=torch.full((N, k), self.PADDING_ID, dtype=torch.int32, device=device),
             timestamps=torch.zeros(N, k, dtype=torch.float64, device=device),
-            edge_feats=torch.zeros(N, k, self.edge_feat_dim, dtype=torch.float32, device=device),
+            edge_feats=torch.zeros(N, k, feat_dim, dtype=torch.float32, device=device),
             mask=torch.zeros(N, k, dtype=torch.bool, device=device),
         )
 
-    def recent_2hop(self, nodes: Tensor, times: Tensor, k1: int, k2: int) -> NeighborData:
+    def recent_2hop(self, nodes: Tensor, times: Tensor, k1: int, k2: int, *, include_edge_feat: bool = True) -> NeighborData:
         """Get 1-hop and 2-hop neighbors for each query node."""
         if not self._frozen:
             self.freeze_csr()
@@ -402,16 +365,17 @@ class TemporalGraph:
         N = nodes.shape[0]
 
         # CUDA fused 2-hop path
-        if (self._use_triton and _kernels.HAS_CUDA_EXT and self._ov_ids is None
-                and N > 0 and self.device.type == "cuda"):
+        if (self._use_triton and self._ov_ids is None and N > 0 and self.device.type == "cuda"
+                and self._native_stream_available()):
             safe_nodes = nodes.clamp(min=0)
             is_padding = nodes < 0
             query_nodes = safe_nodes.masked_fill(is_padding, 0).to(torch.int64)
             query_times = times.to(torch.float64)
 
+            features = self._nbr_feats if include_edge_feat else self._nbr_feats[:, :0]
             (h1_ids, h1_times, h1_feats, h1_mask,
              h2_ids, h2_times, h2_feats, h2_mask) = cuda_temporal_recent_2hop(
-                self._offsets, self._nbr_times, self._nbr_ids, self._nbr_feats,
+                self._offsets, self._nbr_times, self._nbr_ids, features,
                 query_nodes, query_times, k1, k2,
             )
 
@@ -447,17 +411,17 @@ class TemporalGraph:
             return hop1
 
         # Fallback: two separate recent() calls
-        hop1 = self.recent(nodes, times, k1)
+        hop1 = self.recent(nodes, times, k1, include_edge_feat=include_edge_feat)
 
         N, K1 = hop1.neighbor_ids.shape
         flat_nbrs = hop1.neighbor_ids.reshape(-1)
         flat_nbr_times = hop1.timestamps.reshape(-1)
 
-        hop2 = self.recent(flat_nbrs, flat_nbr_times, k2)
+        hop2 = self.recent(flat_nbrs, flat_nbr_times, k2, include_edge_feat=include_edge_feat)
 
         hop2_ids = hop2.neighbor_ids.reshape(N, K1, k2)
         hop2_times = hop2.timestamps.reshape(N, K1, k2)
-        hop2_feats = hop2.edge_feats.reshape(N, K1, k2, self.edge_feat_dim)
+        hop2_feats = hop2.edge_feats.reshape(N, K1, k2, hop2.edge_feats.size(-1))
         hop2_mask = hop2.mask.reshape(N, K1, k2)
 
         hop1_valid = hop1.mask.unsqueeze(-1)
@@ -478,8 +442,8 @@ class TemporalGraph:
             self.freeze_csr()
 
         # CUDA fast path
-        if (self._use_triton and _kernels.HAS_CUDA_EXT and self._ov_ids is None
-                and src.shape[0] > 0 and self.device.type == "cuda"):
+        if (self._use_triton and self._ov_ids is None and src.shape[0] > 0 and self.device.type == "cuda"
+                and self._native_stream_available()):
             return cuda_co_neighbor_count(
                 self._offsets, self._nbr_times, self._nbr_ids,
                 src, dst, times, k,
@@ -487,7 +451,7 @@ class TemporalGraph:
 
         # Fallback
         B = src.shape[0]
-        all_nbrs = self.recent(torch.cat([src, dst]), torch.cat([times, times]), k)
+        all_nbrs = self.recent(torch.cat([src, dst]), torch.cat([times, times]), k, include_edge_feat=False)
         src_ids = all_nbrs.neighbor_ids[:B]
         dst_ids = all_nbrs.neighbor_ids[B:]
         src_mask = all_nbrs.mask[:B]
@@ -500,10 +464,7 @@ class TemporalGraph:
     def reset(self):
         """Reset graph to empty state."""
         self._frozen = False
-        self._build_from = []
-        self._build_to = []
-        self._build_time = []
-        self._build_feat = []
+        self._pending.clear()
         self._offsets = None
         self._nbr_ids = None
         self._nbr_times = None
@@ -515,8 +476,11 @@ class TemporalGraph:
         self._num_edges = 0
 
     def snapshot(self) -> Snapshot:
-        """Create a lightweight snapshot for eval restore. CSR is immutable."""
-        self._ensure_overflow()
+        """Freeze the base history and save any populated overflow buffers."""
+        if not self._frozen:
+            self.freeze_csr()
+        if self._ov_ids is None:
+            return Snapshot(None, None, None, None, self._num_edges)
         return Snapshot(
             overflow_ids=self._ov_ids.clone(),
             overflow_times=self._ov_times.clone(),
@@ -527,6 +491,11 @@ class TemporalGraph:
 
     def restore(self, snap: Snapshot):
         """Restore overflow state from snapshot."""
+        if snap.overflow_ids is None:
+            self._ov_ids = self._ov_times = self._ov_feats = self._ov_write_pos = None
+            self._num_edges = snap.num_edges
+            return
+        self._ensure_overflow()
         self._ov_ids.copy_(snap.overflow_ids)
         self._ov_times.copy_(snap.overflow_times)
         self._ov_feats.copy_(snap.overflow_feats)
@@ -555,10 +524,10 @@ class TemporalGraph:
         n = src.shape[0]
         for start in range(0, n, chunk_size):
             end = min(start + chunk_size, n)
-            s = src[start:end].to(device)
-            d = dst[start:end].to(device)
-            t = time[start:end].to(device)
-            f = edge_feat[start:end].to(device) if edge_feat is not None else None
+            s = src[start:end]
+            d = dst[start:end]
+            t = time[start:end]
+            f = edge_feat[start:end] if edge_feat is not None else None
             graph.advance(s, d, t, f)
         graph.freeze_csr()
         return graph

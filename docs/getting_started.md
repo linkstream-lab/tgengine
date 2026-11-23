@@ -267,6 +267,14 @@ python -m tgengine train configs/dygformer/reddit.yaml data.root=datasets traini
 
 The runner prints the effective neighbor count, setup time, and training time including evaluation. CUDA runs also report peak allocated GPU memory. Set `model.K` explicitly to change the neighbor count.
 
+### Train on temporal features
+
+```bash
+python -m tgengine train configs/feature_mlp/reddit.yaml data.root=datasets training.epochs=4
+```
+
+`feature_mlp` scores a pair from each endpoint's recent event count, time since its last event, and count of interactions with the other endpoint. Only events strictly before the query time enter the window. Set `model.K` to change its length. This configuration skips raw edge and node attributes and enables CUDA Graph replay for compatible FP32 training batches. CPU runs use the same features. Set `training.replay_batches=false` for eager execution. [Benchmark results](performance_report.md)
+
 ## Next Steps
 
 - See [Adding a New Model](adding_models.md) for a step-by-step guide

@@ -6,3 +6,6 @@ model:
   name: dygformer
   K: 63
   patch_size: 2
+
+training:
+  batch_size: 200

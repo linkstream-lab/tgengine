@@ -42,6 +42,7 @@ from .pipeline import DataPipeline
 from .pipeline.async_pipeline import AsyncDataPipeline
 from .models.base import EmbeddingBundle, ModelOutput, TemporalModel
 from .models.dygformer import DyGFormer
+from .models.feature_mlp import TemporalFeatureMLP
 from .models.freedyg import FreeDyG
 from .models.graphmixer import GraphMixer
 from .models.tgn import TGN
@@ -85,6 +86,7 @@ __all__ = [
     "ModelOutput",
     "TGN",
     "TemporalModel",
+    "TemporalFeatureMLP",
     # engine
     "APEval",
     "AUCEval",

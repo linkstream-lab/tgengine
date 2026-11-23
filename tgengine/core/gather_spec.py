@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 
 @dataclass
 class NeighborSpec:
-    """Specification for temporal neighbor sampling."""
+    """Specification for temporal neighbor sampling. Omitted edge features have width zero."""
 
     k: int = 32
     k2: int = 0  # 2nd-hop neighbor count; 0 disables 2-hop

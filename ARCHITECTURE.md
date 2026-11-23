@@ -37,18 +37,17 @@ It is designed for both rapid model prototyping and production-grade training at
 Dataset (csv/npy files on disk)
     │  [load once at startup]
     ▼
-TemporalGraph (GPU-resident circular buffer)
+TemporalGraph (time-sorted CSR for training and evaluation histories)
     │  [Engine iterates chronologically]
     ▼
-RawBatch (src, dst, neg, time — integer tensors)
-    │  [DataPipeline.prepare() — single fused kernel]
+RawBatch (source, destination, negative candidate and timestamp)
+    │  [DataPipeline.prepare() — gather the model's requested inputs]
     ▼
 PreparedBatch (neighbors, timestamps, edge_feats, co_occurrence — all on GPU)
     │  [Model.forward() — pure neural network computation]
     ▼
 ModelOutput (loss, pos_score, neg_score)
     │  [backward + optimizer step]
-    │  [Graph.advance() — append new edges to buffer]
     ▼
 [next batch]
 ```
@@ -57,24 +56,12 @@ ModelOutput (loss, pos_score, neg_score)
 
 ### 1. TemporalGraph
 
-GPU-resident temporal graph storage. Maintains a circular buffer per node for O(1) recent
-neighbor access. All operations are batch-vectorized (no Python loops in hot path).
+The engine builds separate time-sorted CSR tables for training and evaluation. Each node's row stores both incoming and outgoing interactions. A query uses only events strictly earlier than its timestamp.
 
-**Key invariant**: The graph represents "all events observed so far". It grows during training
-via `advance()`. For evaluation, `snapshot()`/`restore()` allow temporary rollback.
-
-**Internal storage**:
-- `neighbor_ids`: Tensor(num_nodes, buffer_size) — ring buffer of neighbor node IDs
-- `neighbor_times`: Tensor(num_nodes, buffer_size) — timestamps of interactions
-- `neighbor_feats`: Tensor(num_nodes, buffer_size, d_edge) — edge features
-- `write_pos`: Tensor(num_nodes) — current write position per node
-
-**Operations**:
-- `recent(nodes, times, k)` → NeighborData — most recent k neighbors before query time
-- `co_neighbors(src, dst, times)` → Tensor — co-occurrence counts between src/dst neighbor sets
-- `advance(src, dst, time, edge_feat)` — append new edges
-- `snapshot()` → Snapshot — lightweight checkpoint (O(1), just copies write_pos)
-- `restore(snap)` — restore to snapshot
+- `preload(batches)` builds the immutable history. When the inputs fit on the target GPU, it sorts them there.
+- `recent(nodes, times, k)` returns up to the last k eligible interactions per node, right-aligned with a validity mask. Models that only use topology can omit edge attributes.
+- `advance(src, dst, time, edge_feat)` buffers events before the CSR is frozen. Subsequent events enter a bounded per-node ring and participate in the same temporal query.
+- `snapshot()` freezes pending history and saves the edge count. It also copies the rings and their cursors if allocated. `restore(snap)` rolls back subsequent appends while reusing the frozen history.
 
 ### 2. GatherSpec
 

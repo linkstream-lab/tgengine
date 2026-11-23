@@ -48,6 +48,8 @@ class TrainConfig:
     wandb_run_name: Optional[str] = None
     result_dir: Optional[str] = None
 
+    replay_batches: bool = False
+
     def __post_init__(self):
         if self.use_amp and not self.device.startswith("cuda"):
             raise ValueError(

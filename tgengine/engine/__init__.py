@@ -160,6 +160,13 @@ class Engine:
         self._primary_metric = primary_metric or self._infer_primary_metric()
         self._use_tasks = bool(self._tasks)
 
+        self._replay_batches = (
+            config.replay_batches and model.supports_batch_replay and graph.supports_topology_replay
+            and not model.gather_spec.neighbors.include_edge_feat and model.gather_spec.neighbors.k2 == 0
+            and not (tasks or config.use_amp or config.async_pipeline or config.distributed
+                     or config.compile_model or config.warmup_steps)
+        )
+
         self.logger = TrainLogger(
             model_name=model.__class__.__name__,
             dataset_name="",
@@ -172,9 +179,7 @@ class Engine:
             else None
         )
         # Preload all training edges into graph and freeze CSR
-        for rb in train_batches:
-            graph.advance(rb.src, rb.dst, rb.time, rb.edge_feat)
-        graph.freeze_csr()
+        graph.preload(train_batches)
 
         # Build full eval graph (all splits) to match DyGLib eval protocol
         self._eval_graph = TemporalGraph(
@@ -182,16 +187,16 @@ class Engine:
             device=config.device,
             buffer_size=model.gather_spec.neighbors.k if model.gather_spec.neighbors else 32,
         )
-        for rb in train_batches + val_batches + test_batches:
-            self._eval_graph.advance(rb.src, rb.dst, rb.time, rb.edge_feat)
+        history = train_batches + val_batches + test_batches
         if inductive_edges is not None:
-            ie = inductive_edges
-            self._eval_graph.advance(
-                ie["src"].to(config.device), ie["dst"].to(config.device),
-                ie["time"].to(config.device),
-                ie["edge_feat"].to(config.device) if ie["edge_feat"] is not None else None,
-            )
-        self._eval_graph.freeze_csr()
+            history.append(RawBatch(
+                src=inductive_edges["src"].to(config.device),
+                dst=inductive_edges["dst"].to(config.device),
+                time=inductive_edges["time"].to(config.device),
+                edge_feat=(inductive_edges["edge_feat"].to(config.device)
+                           if inductive_edges["edge_feat"] is not None else None),
+            ))
+        self._eval_graph.preload(history)
         self._eval_pipeline = DataPipeline(model.gather_spec, self._eval_graph)
 
         # Optimizer: encoder and heads can use different LRs
@@ -206,7 +211,7 @@ class Engine:
             all_params = list(model.parameters())
             for head in self._tasks.values():
                 all_params.extend(head.parameters())
-            self.optimizer = torch.optim.Adam(all_params, lr=config.lr)
+            self.optimizer = torch.optim.Adam(all_params, lr=config.lr, capturable=self._replay_batches)
         self.scaler = torch.amp.GradScaler("cuda", enabled=config.use_amp)
         self.scheduler = self._build_scheduler() if config.warmup_steps > 0 else None
         if config.compile_model:
@@ -401,6 +406,13 @@ class Engine:
         checkpoint = torch.load(path, map_location=self.config.device, weights_only=False)
         self._raw_model.load_state_dict(checkpoint["model_state_dict"])
         self.optimizer.load_state_dict(checkpoint["optimizer_state_dict"])
+        for group in self.optimizer.param_groups:
+            group["capturable"] = self._replay_batches
+            if self._replay_batches:
+                for parameter in group["params"]:
+                    state = self.optimizer.state.get(parameter)
+                    if state and "step" in state:
+                        state["step"] = state["step"].to(parameter.device)
         if "scaler_state_dict" in checkpoint:
             self.scaler.load_state_dict(checkpoint["scaler_state_dict"])
         if "task_heads" in checkpoint:
@@ -583,6 +595,9 @@ class Engine:
 
         if self.async_pipeline is not None:
             total_loss = self._train_epoch_async()
+        elif self._replay_batches and self.graph.supports_topology_replay:
+            from .replay import train_epoch_replay
+            total_loss = train_epoch_replay(self, self._sharded_batches())
         else:
             total_loss = self._train_epoch_sync()
 
@@ -593,6 +608,19 @@ class Engine:
         if not self._distributed:
             return self.train_batches
         return self.train_batches[self._rank::self._world_size]
+
+    def _backward_step(self, loss: torch.Tensor):
+        self.scaler.scale(loss).backward()
+        if self.config.grad_clip > 0:
+            self.scaler.unscale_(self.optimizer)
+            nn.utils.clip_grad_norm_(
+                list(self.model.parameters()) + [p for h in self._tasks.values() for p in h.parameters()],
+                self.config.grad_clip,
+            )
+        self.scaler.step(self.optimizer)
+        self.scaler.update()
+        if self.scheduler is not None:
+            self.scheduler.step()
 
     def _train_epoch_sync(self) -> float:
         total_loss = 0.0
@@ -615,17 +643,7 @@ class Engine:
                     total_step_loss = output.loss + indep_loss
                 else:
                     total_step_loss = output.loss
-            self.scaler.scale(total_step_loss).backward()
-            if self.config.grad_clip > 0:
-                self.scaler.unscale_(self.optimizer)
-                nn.utils.clip_grad_norm_(
-                    list(self.model.parameters()) + [p for h in self._tasks.values() for p in h.parameters()],
-                    self.config.grad_clip,
-                )
-            self.scaler.step(self.optimizer)
-            self.scaler.update()
-            if self.scheduler is not None:
-                self.scheduler.step()
+            self._backward_step(total_step_loss)
             total_loss += total_step_loss.item()
             self._raw_model.evolve(raw_batch.src, raw_batch.dst, raw_batch.time, raw_batch.edge_feat)
             if hasattr(self.neg_strategy, "update"):
@@ -680,17 +698,7 @@ class Engine:
                     total_step_loss = output.loss + indep_loss
                 else:
                     total_step_loss = output.loss
-            self.scaler.scale(total_step_loss).backward()
-            if self.config.grad_clip > 0:
-                self.scaler.unscale_(self.optimizer)
-                nn.utils.clip_grad_norm_(
-                    list(self.model.parameters()) + [p for h in self._tasks.values() for p in h.parameters()],
-                    self.config.grad_clip,
-                )
-            self.scaler.step(self.optimizer)
-            self.scaler.update()
-            if self.scheduler is not None:
-                self.scheduler.step()
+            self._backward_step(total_step_loss)
             total_loss += total_step_loss.item()
             self._raw_model.evolve(rb.src, rb.dst, rb.time, rb.edge_feat)
 

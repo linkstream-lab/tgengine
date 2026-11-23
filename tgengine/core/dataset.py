@@ -139,46 +139,39 @@ class TemporalDataset:
         else:
             raise ValueError(f"Unknown split: {split}")
 
-        # Build index list, optionally filtered for inductive eval
-        if inductive_only and split == "val" and self.new_node_val_mask is not None:
-            idx = torch.where(self.new_node_val_mask[start:end])[0] + start
-        elif inductive_only and split == "test" and self.new_node_test_mask is not None:
-            idx = torch.where(self.new_node_test_mask[start:end])[0] + start
-        else:
-            idx = torch.arange(start, end)
-
+        if batch_size <= 0:
+            raise ValueError("batch_size must be positive")
+        mask = None
+        if inductive_only and split == "val":
+            mask = self.new_node_val_mask
+        elif inductive_only and split == "test":
+            mask = self.new_node_test_mask
+        selected = None if mask is None else torch.where(mask[start:end])[0] + start
+        length = end - start if selected is None else len(selected)
+        # Bound temporary node-feature gathers while amortizing host-to-device transfers.
+        block_size = batch_size * max(1, 8192 // batch_size)
         batches = []
-        for i in range(0, len(idx), batch_size):
-            j = min(i + batch_size, len(idx))
-            batch_idx = idx[i:j]
-            feat = self.edge_feat[batch_idx].to(device) if self.edge_feat is not None else None
-
-            # Node labels: look up by src node ID
-            nl = None
-            if self.node_labels is not None:
-                src_ids = self.src[batch_idx]
-                nl = self.node_labels[src_ids].to(device)
-
-            # Edge labels: aligned with edge index
-            el = None
+        for offset in range(0, length, block_size):
+            stop = min(offset + block_size, length)
+            rows = (slice(start + offset, start + stop) if selected is None
+                    else selected[offset:stop])
+            src = self.src[rows]
+            fields = {
+                "src": src,
+                "dst": self.dst[rows],
+                "time": self.time[rows],
+            }
+            if self.edge_feat is not None:
+                fields["edge_feat"] = self.edge_feat[rows]
             if self.edge_labels is not None:
-                el = self.edge_labels[batch_idx].to(device)
-
-            # Node features: look up by src node ID
-            nf = None
+                fields["edge_labels"] = self.edge_labels[rows]
+            if self.node_labels is not None:
+                fields["node_labels"] = self.node_labels[src]
             if self.node_feat is not None:
-                src_ids = self.src[batch_idx]
-                nf = self.node_feat[src_ids].to(device)
-
-            batches.append(RawBatch(
-                src=self.src[batch_idx].to(device),
-                dst=self.dst[batch_idx].to(device),
-                time=self.time[batch_idx].to(device),
-                edge_feat=feat,
-                node_labels=nl,
-                edge_labels=el,
-                node_feat=nf,
-            ))
+                fields["node_feat"] = self.node_feat[src]
+            block = {key: tensor.to(device, copy=True) for key, tensor in fields.items()}
+            for i in range(0, stop - offset, batch_size):
+                batches.append(RawBatch(**{key: tensor[i:i + batch_size] for key, tensor in block.items()}))
         return batches
 
 
@@ -242,6 +235,8 @@ def load_dataset(
     test_ratio: float = 0.15,
     split_strategy: str = "event",
     auto_download: bool = True,
+    *,
+    load_features: bool = True,
 ) -> TemporalDataset:
     """Load a CTDG dataset. Unified entry point for all dataset families.
 
@@ -258,6 +253,7 @@ def load_dataset(
                 Each split covers a proportional wall-clock duration.
                 More realistic for deployment evaluation.
         auto_download: download the dataset if not found locally.
+        load_features: load raw edge and node attributes alongside the event history.
 
     Returns:
         :class:`TemporalDataset` with train/val/test pre-split.
@@ -284,15 +280,15 @@ def load_dataset(
 
     # Dispatch by dataset family
     if dataset_name.startswith("tgbl-"):
-        return _load_tgb_csv(dataset_name, base, val_ratio, test_ratio, split_strategy)
+        return _load_tgb_csv(dataset_name, base, val_ratio, test_ratio, split_strategy, load_features)
     elif dataset_name.startswith("tgbseq-"):
-        return _load_tgbseq_csv(dataset_name, base, val_ratio, test_ratio, split_strategy)
+        return _load_tgbseq_csv(dataset_name, base, val_ratio, test_ratio, split_strategy, load_features)
     else:
-        return _load_dyglib(dataset_name, base, val_ratio, test_ratio, split_strategy)
+        return _load_dyglib(dataset_name, base, val_ratio, test_ratio, split_strategy, load_features)
 
 def _load_dyglib(
     dataset_name: str, base: Path, val_ratio: float, test_ratio: float,
-    split_strategy: str = "event",
+    split_strategy: str = "event", load_features: bool = True,
 ) -> TemporalDataset:
     """Load DyGLib-format dataset with configurable splits + inductive eval."""
     import pandas as pd
@@ -301,7 +297,7 @@ def _load_dyglib(
     if not csv_path.exists():
         raise FileNotFoundError(f"Dataset file not found: {csv_path}")
 
-    df = pd.read_csv(str(csv_path))
+    df = pd.read_csv(str(csv_path), usecols=["u", "i", "ts"])
     src = df["u"].values.astype(np.int64)
     dst = df["i"].values.astype(np.int64)
     time_vals = df["ts"].values.astype(np.float64)
@@ -309,7 +305,7 @@ def _load_dyglib(
     # ---- feature loading & padding to 172 ----
     node_feat = None
     node_path = base / f"ml_{dataset_name}_node.npy"
-    if node_path.exists():
+    if load_features and node_path.exists():
         node_feat = torch.from_numpy(np.load(str(node_path))).float()
         if node_feat.shape[1] < PAD_FEAT_DIM:
             pad = torch.zeros(node_feat.shape[0], PAD_FEAT_DIM - node_feat.shape[1])
@@ -317,7 +313,7 @@ def _load_dyglib(
 
     edge_feat = None
     feat_path = base / f"ml_{dataset_name}.npy"
-    if feat_path.exists():
+    if load_features and feat_path.exists():
         edge_feat = torch.from_numpy(np.load(str(feat_path))).float()
         if edge_feat.shape[1] < PAD_FEAT_DIM:
             pad = torch.zeros(edge_feat.shape[0], PAD_FEAT_DIM - edge_feat.shape[1])
@@ -418,9 +414,17 @@ def _load_dyglib(
     )
 
 
+def _tgb_columns(seq: bool) -> dict[str, str]:
+    columns = dict.fromkeys(("u", "source", "src", "head", "user_id"), "u")
+    columns.update(dict.fromkeys(("i", "destination", "dst", "tail", "item_id"), "i"))
+    columns.update(dict.fromkeys(("ts", "time", "timestamp"), "ts"))
+    columns.update({"user": "u", "item": "i"} if seq else {"day": "ts"})
+    return columns
+
+
 def _load_tgb_csv(
     dataset_name: str, base: Path, val_ratio: float, test_ratio: float,
-    split_strategy: str = "event",
+    split_strategy: str = "event", load_features: bool = True,
 ) -> TemporalDataset:
     """Load TGB dataset from original edgelist CSV + fixed negative samples.
 
@@ -449,25 +453,15 @@ def _load_tgb_csv(
     n_header = len(header_line.split(","))
     n_data = len(data_line.split(","))
 
+    aliases = _tgb_columns(seq=False)
+    usecols = None if load_features else lambda name: name.strip().lower() in aliases
     if n_data > n_header:
-        # Re-read with explicit column names: first (n_header-1) named + rest as feat_*
         header_cols = header_line.split(",")
         all_cols = header_cols[:-1] + [f"feat_{i}" for i in range(n_data - n_header + 1)]
-        df = pd.read_csv(str(edgelist), names=all_cols, skiprows=1)
+        df = pd.read_csv(str(edgelist), names=all_cols, skiprows=1, usecols=usecols)
     else:
-        df = pd.read_csv(str(edgelist))
-
-    # Standardize column names
-    col_map = {}
-    for c in df.columns:
-        low = c.strip().lower()
-        if low in ("source", "src", "u", "head", "user_id"):
-            col_map[c] = "u"
-        elif low in ("destination", "dst", "i", "tail", "item_id"):
-            col_map[c] = "i"
-        elif low in ("timestamp", "ts", "time", "day"):
-            col_map[c] = "ts"
-    df = df.rename(columns=col_map)
+        df = pd.read_csv(str(edgelist), usecols=usecols)
+    df = df.rename(columns=lambda name: aliases.get(name.strip().lower(), name))
 
     if "u" not in df.columns or "i" not in df.columns or "ts" not in df.columns:
         raise ValueError(f"Cannot identify u/i/ts columns in {edgelist}. Columns: {list(df.columns)}")
@@ -479,16 +473,13 @@ def _load_tgb_csv(
     dst = df["i"].values.astype(np.int64)
     time_vals = df["ts"].values.astype(np.float64)
 
-    # Extract edge features (numeric columns besides u, i, ts)
     meta_cols = {"u", "i", "ts"}
-    feat_cols = [c for c in df.columns if c not in meta_cols
-                 and df[c].dtype in (np.float64, np.float32, np.int64, np.int32)]
 
     num_nodes = max(src.max(), dst.max()) + 1
     num_edges = len(src)
 
     # Edge features: try pre-processed pkl/npy first, then CSV columns
-    edge_feat_t = _load_tgb_edge_features(base, df, meta_cols, num_edges)
+    edge_feat_t = _load_tgb_edge_features(base, df, meta_cols, num_edges) if load_features else None
 
     # Split boundaries
     val_time, test_time = _compute_split_times(time_vals, val_ratio, test_ratio, split_strategy)
@@ -516,7 +507,7 @@ def _load_tgb_csv(
     test_neg = _load_neg_pkl(base, "test")
 
     # Node features (from node_feat CSV if present)
-    node_feat = _load_tgb_node_features(base, num_nodes)
+    node_feat = _load_tgb_node_features(base, num_nodes) if load_features else None
 
     _print_split_summary(
         dataset_name=dataset_name,
@@ -548,7 +539,7 @@ def _load_tgb_csv(
 
 def _load_tgbseq_csv(
     dataset_name: str, base: Path, val_ratio: float, test_ratio: float,
-    split_strategy: str = "event",
+    split_strategy: str = "event", load_features: bool = True,
 ) -> TemporalDataset:
     """Load TGB-Seq dataset from original CSV, preserving the split column.
 
@@ -572,19 +563,10 @@ def _load_tgbseq_csv(
         else:
             raise FileNotFoundError(f"No CSV found in {base}")
 
-    df = pd.read_csv(str(csv_path))
-
-    # Standardize column names
-    col_map = {}
-    for c in df.columns:
-        low = c.strip().lower()
-        if low in ("source", "src", "u", "head", "user_id", "user"):
-            col_map[c] = "u"
-        elif low in ("destination", "dst", "i", "tail", "item_id", "item"):
-            col_map[c] = "i"
-        elif low in ("timestamp", "ts", "time"):
-            col_map[c] = "ts"
-    df = df.rename(columns=col_map)
+    aliases = _tgb_columns(seq=True)
+    usecols = None if load_features else lambda name: name.strip().lower() in aliases or name == "split"
+    df = pd.read_csv(str(csv_path), usecols=usecols)
+    df = df.rename(columns=lambda name: aliases.get(name.strip().lower(), name))
 
     if "u" not in df.columns or "i" not in df.columns or "ts" not in df.columns:
         raise ValueError(f"Cannot identify u/i/ts columns. Columns: {list(df.columns)}")
@@ -621,7 +603,7 @@ def _load_tgbseq_csv(
                  and df[c].dtype in (np.float64, np.float32, np.int64, np.int32)]
 
     edge_feat_t: Optional[Tensor] = None
-    if feat_cols:
+    if load_features and feat_cols:
         feats = df[feat_cols].values.astype(np.float32)
         edge_feat_t = torch.from_numpy(feats).float()
         if edge_feat_t.shape[1] < PAD_FEAT_DIM:

@@ -69,11 +69,12 @@ class DataPipeline:
             times_list.append(raw_batch.time)
         all_times = torch.cat(times_list)
 
+        include_features = self.spec.neighbors.include_edge_feat
         # ---- 1-hop -------------------------------------------------------
         if k2 > 0:
-            all_neighbors = self.graph.recent_2hop(all_nodes, all_times, k, k2)
+            all_neighbors = self.graph.recent_2hop(all_nodes, all_times, k, k2, include_edge_feat=include_features)
         else:
-            all_neighbors = self.graph.recent(all_nodes, all_times, k)
+            all_neighbors = self.graph.recent(all_nodes, all_times, k, include_edge_feat=include_features)
 
         splits = torch.split_with_sizes(all_neighbors.neighbor_ids, group_sizes, dim=0)
         time_splits = torch.split_with_sizes(all_neighbors.timestamps, group_sizes, dim=0)
@@ -136,20 +137,7 @@ class DataPipeline:
         )
 
     def prepare_with_hist_neg(self, raw_batch: RawBatch, num_nodes: int) -> PreparedBatch:
-        """Fused prepare + historical negative sampling (k=32 ring buffer approximation).
-
-        src neighbors are queried ONCE and reused for both the model input
-        and historical negative selection, eliminating the redundant
-        graph.recent(src) call that HistoricalNegative.sample() would make.
-
-        NOTE: Uses k=32 most-recent neighbors as negative candidates — this is
-        a fast approximation, not semantically equivalent to full-history sampling.
-        Use DataPipeline.prepare() with a HistoricalNegPool for correct semantics.
-
-        Total kernel calls: 2
-          Phase 1 — graph.recent([src, dst], ...)  →  src_nbrs, dst_nbrs
-          Phase 2 — graph.recent([neg], ...)        →  neg_nbrs
-        """
+        """Sample a negative from the source's recent window, or uniformly for an empty window."""
         k = self.spec.neighbors.k
         B = raw_batch.src.shape[0]
         t = raw_batch.time
@@ -159,6 +147,7 @@ class DataPipeline:
             torch.cat([raw_batch.src, raw_batch.dst]),
             torch.cat([t, t]),
             k,
+            include_edge_feat=self.spec.neighbors.include_edge_feat,
         )
         src_nbrs = NeighborData(
             sd_all.neighbor_ids[:B],
@@ -173,11 +162,14 @@ class DataPipeline:
             sd_all.mask[B:],
         )
 
-        # Approximate historical neg from src_nbrs — no extra kernel call
-        neg = HistoricalNegative.sample_from_neighbors(src_nbrs, num_nodes)
+        counts = src_nbrs.mask.sum(dim=1)
+        # Valid neighbors are right-aligned, with the latest event at k - 1.
+        offsets = (torch.rand(B, device=t.device) * counts).long().clamp_max(k - 1)
+        history = src_nbrs.neighbor_ids.gather(1, (k - 1 - offsets)[:, None]).flatten().long()
+        neg = torch.where(counts > 0, history, torch.randint(num_nodes, (B,), device=t.device))
 
         # Phase 2: neg neighbor query
-        neg_nbrs_raw = self.graph.recent(neg, t, k)
+        neg_nbrs_raw = self.graph.recent(neg, t, k, include_edge_feat=self.spec.neighbors.include_edge_feat)
         neg_nbrs = NeighborData(
             neg_nbrs_raw.neighbor_ids,
             neg_nbrs_raw.timestamps,

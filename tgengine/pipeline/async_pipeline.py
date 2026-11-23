@@ -23,6 +23,7 @@ larger ring buffers relative to forward time.
 from __future__ import annotations
 
 import threading
+from dataclasses import is_dataclass, replace
 from typing import Optional
 
 import torch
@@ -32,6 +33,14 @@ from tgengine.core.gather_spec import GatherSpec
 from tgengine.core.temporal_graph import TemporalGraph
 from tgengine.pipeline import DataPipeline
 from tgengine.pipeline.negatives import NegativeStrategy
+
+
+def _record_stream(batch, stream):
+    for value in vars(batch).values():
+        if isinstance(value, torch.Tensor) and value.is_cuda:
+            value.record_stream(stream)
+        elif is_dataclass(value):
+            _record_stream(value, stream)
 
 
 class AsyncDataPipeline:
@@ -104,12 +113,7 @@ class AsyncDataPipeline:
                         raw_batch.src, raw_batch.dst, raw_batch.time, pipeline.graph,
                         raw_batch.edge_indices,
                     )
-                    rb = RawBatch(
-                        src=raw_batch.src, dst=raw_batch.dst, time=raw_batch.time,
-                        edge_feat=raw_batch.edge_feat, neg=neg,
-                        edge_indices=raw_batch.edge_indices,
-                        neg_src=raw_batch.neg_src,
-                    )
+                    rb = replace(raw_batch, neg=neg)
                     prepared = pipeline.prepare(rb)
                     self._result = (rb, prepared)
             except BaseException as exc:
@@ -134,9 +138,12 @@ class AsyncDataPipeline:
         # Main stream waits for any remaining prefetch-stream GPU work.
         torch.cuda.current_stream().wait_stream(self._prefetch_stream)
 
-        result = self._result
+        raw, prepared = self._result
         self._result = None
-        return result  # type: ignore[return-value]
+        stream = torch.cuda.current_stream()
+        _record_stream(raw, stream)
+        _record_stream(prepared, stream)
+        return raw, prepared
 
     def prepare(self, raw_batch: RawBatch) -> PreparedBatch:
         """Synchronous fallback — same interface as DataPipeline.prepare()."""

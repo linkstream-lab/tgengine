@@ -4,6 +4,35 @@
 
 TGEngine 是面向连续时间动态图（CTDG）链接预测的高性能训练/推理框架。本报告对比 TGEngine 与 DyGLib（学术界最广泛使用的 CTDG 实现库）在标准 benchmark 数据集上的端到端训练性能。
 
+## 连续时间特征训练（2026-11-23）
+
+RTX 4080，PyTorch 2.9.1+cu128，FP32，seed 42，batch size 200。MLP 对照双方训练同一个 257 参数模型，使用相同的数据切分、负采样、Adam 更新次数和评估频率。每个事件只查询时间戳严格早于该事件的最近 64 条交互。两个端点各计算窗口内交互数、距上次交互的时间和与对端的交互次数。基线在 `ea8302c` 的常规训练入口使用相同的 PyTorch 特征公式。表中每对数字按基线、优化版排序。[逐次指标](../benchmarks/results/temporal-feature-training-4080.csv)
+
+| 工作负载 | 训练入口总耗时 | 稳定训练轮 | 准备时间 | 峰值显存 | 测试 AP |
+|---|---:|---:|---:|---:|---:|
+| Reddit，MLP，4 轮 | 39.33 → 4.47 s | 6.565 → 0.179 s | 6.58 → 1.29 s | 2315 → 151 MiB | 0.983474 → 0.983474 |
+| Wikipedia，MLP，4 轮 | 9.39 → 2.81 s | 1.399 → 0.046 s | 1.77 → 0.75 s | 589 → 117 MiB | 0.987355 → 0.987355 |
+| Reddit，DyGFormer，1 轮 | 82.32 → 75.21 s | — | 7.24 → 2.81 s | 3292 → 3278 MiB | 0.986486 → 0.986486 |
+| Wikipedia，FreeDyG，1 轮 | 23.64 → 20.61 s | — | 3.03 → 1.25 s | 1281 → 1277 MiB | 0.956096 → 0.956096 |
+
+总耗时从调用 `train_from_config` 到返回，包括数据加载、建图、训练、验证和测试。稳定轮取第 2–4 轮的中位数。每个数值来自单个训练进程，单一种子无法估计跨种子的精度方差。Reddit MLP 的首轮训练为 6.92 → 2.00 秒，包含首次训练步和捕获的开销。另以完整命令启动优化版，计入 Python 和服务器启动器，空 Triton 缓存用时 16.10 秒，复用缓存用时 15.33 秒，两次测试 AP 均为 0.983474。
+
+- **I/O 与建图。** 只用拓扑的模型跳过原始节点和边属性读取。批次按块搬运。输入已经驻留 GPU 且显存充足时，训练图和评估图在设备上分别建立 CSR，保留两个方向、批内同时间戳事件的顺序和各自的可见历史。内存紧张时可以在 CPU 上构建。
+- **采样与特征。** `include_edge_feat=False` 会返回宽度为零的边属性。采样只读邻居 ID 和时间戳，GPU 并行计算端点的窗口统计量。单独关闭统计量融合、保留其余优化时，Reddit 稳定训练轮从约 0.18 秒增至 0.30 秒，两组最终 AP 相同。
+- **调度与评估。** 兼容的固定形状批次用 CUDA Graph 重放采样、前向、反向和 Adam 更新。负样本逐批生成，尾批正常训练。AP 评估在采样负例后合并可以独立评分的事件。单独打开评估合并，Reddit 四轮的验证和测试合计由 2.84 降至 0.59 秒。
+- **增量历史。** 在 Reddit 的 96 个连续批次中，每批先查询特征、再追加 128 个事件。固定相同的环形缓冲区和追加实现，比较 PyTorch 与设备端 CSR 查询。两种路径热身后各测两次，耗时均值从 0.188 降至 0.158 秒，12,288 个事件的六项特征逐值相同。
+- **GPU 空闲。** Nsight Systems 采集 Reddit 第 2 轮中连续 128 步。以首末设备活动之间的时间为分母，kernel 和拷贝的区间并集占比由 9.3% 升至 29.2%，同一窗口内的设备活动时间从 51.5 降至 11.6 ms。采集逐个 CUDA Graph 节点会影响墙钟时间，吞吐使用上表无 profiler 的完整运行。
+
+对于重模型，本轮保留原有计算精度和前向。把离散计数的可训练投影改为小表查找，在 FreeDyG 和 DyGFormer 上只观察到约 2–5% 的训练时间差，且改变了浮点梯度累加顺序，未合入。轻量模型热身后每轮捕获约 4–6 ms，继续跨轮缓存捕获的收益空间有限。
+
+复现时使用已安装依赖的独立 Python 进程，并将 `DATA_ROOT` 设为数据集父目录。两条命令分别运行优化版和历史基线。[基准脚本](../benchmarks/speed/bench_feature_training.py)
+
+```bash
+git worktree add --detach /tmp/tgengine-reference ea8302c
+python benchmarks/speed/bench_feature_training.py --data-root "$DATA_ROOT" --dataset reddit
+python benchmarks/speed/bench_feature_training.py --data-root "$DATA_ROOT" --dataset reddit --reference-root /tmp/tgengine-reference
+```
+
 ## 实验设置
 
 **硬件**: NVIDIA GeForce RTX 4080 (16GB), PyTorch 2.10+cu128
