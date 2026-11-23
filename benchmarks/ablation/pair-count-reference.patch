@@ -1,0 +1,48 @@
+--- a/tgengine/models/dygformer.py
++++ b/tgengine/models/dygformer.py
+@@ -79 +79 @@
+-        cross = (a_ids.unsqueeze(1) == b_ids.unsqueeze(2)).float()
++        cross = (a_ids.unsqueeze(2) == b_ids.unsqueeze(1)).float()
+@@ -114,10 +114,2 @@
+-        # Cross: scatter a-values weighted by (~b_pad), gather at b-values
+-        a_cross_tab = torch.zeros(B, N, device=device)
+-        a_cross_tab.scatter_add_(1, a_sh, (~b_pad).float())
+-        a_cross = a_cross_tab.gather(1, b_sh)
+-        a_cross[a_pad] = 0
+-
+-        b_cross_tab = torch.zeros(B, N, device=device)
+-        b_cross_tab.scatter_add_(1, b_sh, (~a_pad).float())
+-        b_cross = b_cross_tab.gather(1, a_sh)
+-        b_cross[b_pad] = 0
++        a_cross = b_tab.gather(1, a_sh).masked_fill(a_pad, 0)
++        b_cross = a_tab.gather(1, b_sh).masked_fill(b_pad, 0)
+--- a/tgengine/models/freedyg.py
++++ b/tgengine/models/freedyg.py
+@@ -53 +53 @@
+-    def forward(self, a_ids: Tensor, b_ids: Tensor, a_mask: Tensor, b_mask: Tensor) -> Tuple[Tensor, Tensor]:
++    def forward(self, a_ids: Tensor, b_ids: Tensor, a_mask: Tensor, b_mask: Tensor, src, dst) -> Tuple[Tensor, Tensor]:
+@@ -66 +66 @@
+-        cross  = (a_ids.unsqueeze(1) == b_ids.unsqueeze(2)).float()   # (B, K, K)
++        cross  = (a_ids.unsqueeze(2) == b_ids.unsqueeze(1)).float()   # (B, K, K)
+@@ -79,0 +80,3 @@
++        direct_a = (a_ids == dst[:, None]) & ((src[:, None] != dst[:, None]) | (a_freq[..., 1] == 0))
++        a_freq[..., 1] = torch.where(direct_a, a_freq[..., 0], a_freq[..., 1])
++        b_freq[..., 0] = torch.where(b_ids == src[:, None], b_freq[..., 1], b_freq[..., 0])
+@@ -164 +167 @@
+-            batch.src_neighbors, batch.dst_neighbors, batch.time
++            batch.src_neighbors, batch.dst_neighbors, batch.time, batch.src, batch.dst
+@@ -167 +170 @@
+-            batch.src_neighbors, batch.neg_neighbors, batch.time
++            batch.src_neighbors, batch.neg_neighbors, batch.time, batch.src, batch.neg
+@@ -174 +177 @@
+-            batch.src_neighbors, batch.dst_neighbors, batch.time
++            batch.src_neighbors, batch.dst_neighbors, batch.time, batch.src, batch.dst
+@@ -178 +181 @@
+-            batch.src_neighbors, batch.neg_neighbors, batch.time
++            batch.src_neighbors, batch.neg_neighbors, batch.time, batch.src, batch.neg
+@@ -188 +191 @@
+-        self, a_nbrs: NeighborData, b_nbrs: NeighborData, time: Tensor
++        self, a_nbrs: NeighborData, b_nbrs: NeighborData, time: Tensor, src, dst
+@@ -206 +209 @@
+-                                    a_nbrs.mask, b_nbrs.mask)   # (B, K, d_nif)
++                                    a_nbrs.mask, b_nbrs.mask, src, dst)   # (B, K, d_nif)
