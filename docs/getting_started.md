@@ -259,32 +259,13 @@ results = run_experiment(
 
 ## YAML Configuration
 
-```yaml
-# configs/my_experiment.yaml
-model:
-  name: DyGFormer
-  d_edge: 172
-  d_time: 100
-  K: 32
-  num_layers: 2
-  num_heads: 2
-
-train:
-  epochs: 100
-  lr: 1e-4
-  batch_size: 200
-  eval_strategy: adaptive
-  patience: 0
-  result_dir: results/
-
-dataset:
-  name: wikipedia
-  path: datasets
-```
+Start with the [DyGFormer Reddit configuration](../configs/dygformer/reddit.yaml). Override individual settings on the command line:
 
 ```bash
-python -m tgengine.run --config configs/my_experiment.yaml
+python -m tgengine train configs/dygformer/reddit.yaml data.root=datasets training.epochs=10
 ```
+
+The runner prints the effective neighbor count, setup time, and training time including evaluation. CUDA runs also report peak allocated GPU memory. Set `model.K` explicitly to change the neighbor count.
 
 ## Next Steps
 

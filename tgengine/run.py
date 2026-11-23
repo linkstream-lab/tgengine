@@ -10,30 +10,30 @@ from __future__ import annotations
 
 import argparse
 import inspect
-import sys
 from pathlib import Path
+from time import perf_counter
 from typing import Any
 
 import torch
 
 from tgengine.utils import load_config, merge_config, seed_everything
-from tgengine.utils.logging import check_gpu_memory
+from tgengine.utils.logging import check_gpu_memory, validate_config
 
 
-# ---------------------------------------------------------------------------
-# Model registry
-# ---------------------------------------------------------------------------
+def _check_keys(section: str, options: dict, allowed) -> None:
+    if not isinstance(options, dict):
+        raise ValueError(f"{section} must be a mapping")
+    for key in options:
+        if key not in allowed:
+            raise ValueError(f"Unknown setting: {section}.{key}")
 
-def _build_model(cfg: dict, dataset_info: dict) -> "TemporalModel":
-    """Instantiate a model from config dict."""
+
+def _model_class(name):
     from tgengine.models.dygformer import DyGFormer
     from tgengine.models.dygmamba import DyGMamba
     from tgengine.models.freedyg import FreeDyG
     from tgengine.models.graphmixer import GraphMixer
     from tgengine.models.tgn import TGN
-
-    name = cfg.pop("name")
-    cfg.setdefault("d_edge", dataset_info["edge_feat_dim"])
 
     registry = {
         "dygformer": DyGFormer,
@@ -45,25 +45,8 @@ def _build_model(cfg: dict, dataset_info: dict) -> "TemporalModel":
     if name not in registry:
         raise ValueError(f"Unknown model: {name}. Available: {list(registry)}")
 
-    cls = registry[name]
+    return registry[name]
 
-    # Inject dataset-level params
-    if name in ("dygformer", "tgn"):
-        cfg.setdefault("num_nodes", dataset_info["num_nodes"])
-    if name == "dygformer":
-        cfg.setdefault("node_feat", dataset_info.get("node_feat"))
-
-    # Filter to only params the constructor accepts
-    sig = inspect.signature(cls.__init__)
-    valid_params = set(sig.parameters.keys()) - {"self"}
-    filtered = {k: v for k, v in cfg.items() if k in valid_params}
-
-    return cls(**filtered)
-
-
-# ---------------------------------------------------------------------------
-# Negative strategy registry
-# ---------------------------------------------------------------------------
 
 def _build_neg_strategy(cfg: dict, dataset_info: dict, device: str):
     """Instantiate a negative sampling strategy from config."""
@@ -100,7 +83,7 @@ def _build_eval_protocol(cfg: dict, dataset_info: dict, device: str):
     name = cfg.get("name", "ap")
 
     if name == "ap":
-        return APEval()
+        return APEval(include_auc=cfg.get("include_auc", False))
     elif name == "three_way":
         inductive_nodes = dataset_info.get("inductive_nodes",
                                            torch.empty(0, dtype=torch.long))
@@ -114,126 +97,87 @@ def _build_eval_protocol(cfg: dict, dataset_info: dict, device: str):
         raise ValueError(f"Unknown eval protocol: {name}")
 
 
-# ---------------------------------------------------------------------------
-# Main runner
-# ---------------------------------------------------------------------------
-
 def train_from_config(cfg: dict) -> dict[str, float]:
-    """Run full training pipeline from a config dict.
-
-    Config structure:
-        data:
-            root: str
-            dataset: str
-        model:
-            name: str
-            ...model params...
-        training:
-            epochs: int
-            batch_size: int
-            lr: float
-            patience: int
-            device: str
-            seed: int
-            use_amp: bool
-            grad_clip: float
-            warmup_steps: int
-            compile_model: bool
-            async_pipeline: bool
-            checkpoint_dir: str | null
-        negative_sampling:
-            name: random | in_batch | historical
-            ...strategy params...
-        eval:
-            name: ap | three_way | mrr
-
-    Returns:
-        Best test metrics dict.
-    """
+    """Train from the same configuration mapping accepted by the YAML CLI."""
     from tgengine.core.dataset import load_dataset
     from tgengine.core.temporal_graph import TemporalGraph
     from tgengine.engine import Engine, TrainConfig
 
-    # --- Data ---
+    _check_keys("config", cfg, {"data", "model", "training", "negative_sampling", "eval"})
+    for section, options in cfg.items():
+        if not isinstance(options, dict):
+            raise ValueError(f"{section} must be a mapping")
     data_cfg = cfg.get("data", {})
+    _check_keys("data", data_cfg, {"root", "dataset"})
+    if not data_cfg.get("dataset"):
+        raise ValueError("Missing data.dataset")
+
+    model_cfg = dict(cfg.get("model", {}))
+    name = model_cfg.pop("name", None)
+    if not name:
+        raise ValueError("Missing model.name")
+    cls = _model_class(name)
+    _check_keys("model", model_cfg, inspect.signature(cls).parameters)
+    if "K" in model_cfg and (type(model_cfg["K"]) is not int or model_cfg["K"] < 1):
+        raise ValueError("model.K must be a positive integer")
+
     train_cfg = cfg.get("training", {})
-    device = train_cfg.get("device", "cuda")
-    seed = train_cfg.get("seed", 42)
-    seed_everything(seed)
+    _check_keys("training", train_cfg, inspect.signature(TrainConfig).parameters)
+    config = TrainConfig(**train_cfg)
+    validate_config(config)
+    device = config.device
+    batch_size = config.batch_size
 
+    neg_cfg = cfg.get("negative_sampling", {})
+    neg_name = neg_cfg.get("name", "random")
+    neg_options = {"random": (), "historical": ("pool_size",), "in_batch": ("mix_random",)}
+    if neg_name not in neg_options:
+        raise ValueError(f"Unknown negative_sampling.name: {neg_name}")
+    _check_keys("negative_sampling", neg_cfg, ("name", *neg_options[neg_name]))
+    eval_cfg = cfg.get("eval", {})
+    eval_options = {"ap": ("include_auc",), "three_way": (), "mrr": ()}
+    eval_name = eval_cfg.get("name", "ap")
+    if eval_name not in eval_options:
+        raise ValueError(f"Unknown eval.name: {eval_name}")
+    _check_keys("eval", eval_cfg, ("name", *eval_options[eval_name]))
+
+    seed_everything(config.seed)
+    using_cuda = torch.device(device).type == "cuda"
+    if using_cuda:
+        torch.cuda.synchronize(device)
+        torch.cuda.reset_peak_memory_stats(device)
+    start = perf_counter()
     ds = load_dataset(data_cfg["dataset"], data_cfg.get("root", "."))
-    print(f"Dataset: {data_cfg['dataset']} — {ds.num_edges:,} edges, "
-          f"{ds.num_nodes:,} nodes, d_edge={ds.edge_feat_dim}")
-
-    batch_size = train_cfg.get("batch_size", 200)
-
-    # Dataset info for builders
     train_dst = ds.dst[:ds.train_end]
     valid_dst_nodes = torch.unique(train_dst)
     dataset_info: dict[str, Any] = {
         "num_nodes": ds.num_nodes,
-        "edge_feat_dim": ds.edge_feat_dim,
-        "node_feat": ds.node_feat,
         "valid_dst_nodes": valid_dst_nodes,
     }
 
     # Auto-detect fixed neg samples → default to MRR eval
     if ds.test_neg_candidates is not None:
         dataset_info["neg_lists"] = ds.test_neg_candidates
-        eval_cfg = cfg.get("eval", {"name": "mrr"})
         if "eval" not in cfg:
+            eval_cfg = {"name": "mrr"}
             print("  Auto-selected MRR eval (fixed negative candidates detected)")
-    else:
-        eval_cfg = cfg.get("eval", {"name": "ap"})
 
-    # --- Model ---
-    model_cfg = dict(cfg.get("model", {}))
-    K = model_cfg.get("K", 63)
-    # Adaptive K reduction for memory
-    mem_gb = ds.num_nodes * K * max(ds.edge_feat_dim, 1) * 4 / 1e9
-    if mem_gb > 8.0:
-        K = max(4, int(K * 8.0 / mem_gb))
-        model_cfg["K"] = K
-        print(f"  K auto-reduced to {K}")
-
-    model = _build_model(model_cfg, dataset_info)
-    n_params = sum(p.numel() for p in model.parameters())
-    print(f"Model: {cfg['model']['name']} — {n_params:,} params")
-
-    # GPU memory warning
-    warning = check_gpu_memory(ds.num_nodes, K, ds.edge_feat_dim, device)
+    model_cfg.setdefault("d_edge", ds.edge_feat_dim)
+    if name in ("dygformer", "tgn"):
+        model_cfg.setdefault("num_nodes", ds.num_nodes)
+    if name == "dygformer":
+        model_cfg.setdefault("node_feat", ds.node_feat)
+    model = cls(**model_cfg)
+    k = model.gather_spec.neighbors.k
+    print(f"Model: {name}, K={k}, parameters={sum(p.numel() for p in model.parameters()):,}")
+    warning = check_gpu_memory(ds.num_nodes, k, ds.edge_feat_dim, device)
     if warning:
-        print(f"⚠ {warning}")
+        print(warning)
 
-    # --- Graph ---
     graph = TemporalGraph(ds.num_nodes, edge_feat_dim=ds.edge_feat_dim, device=device)
-
-    # --- Neg strategy ---
-    neg_cfg = cfg.get("negative_sampling", {"name": "random"})
     neg_strategy = _build_neg_strategy(neg_cfg, dataset_info, device)
-
-    # --- Eval protocol ---
     eval_protocol = _build_eval_protocol(eval_cfg, dataset_info, device)
 
-    # --- TrainConfig ---
-    config = TrainConfig(
-        epochs=train_cfg.get("epochs", 100),
-        batch_size=batch_size,
-        lr=train_cfg.get("lr", 1e-4),
-        patience=train_cfg.get("patience", 20),
-        device=device,
-        seed=seed,
-        async_pipeline=train_cfg.get("async_pipeline", False),
-        checkpoint_dir=train_cfg.get("checkpoint_dir"),
-        use_amp=train_cfg.get("use_amp", False),
-        grad_clip=train_cfg.get("grad_clip", 1.0),
-        compile_model=train_cfg.get("compile_model", False),
-        warmup_steps=train_cfg.get("warmup_steps", 0),
-        wandb_project=train_cfg.get("wandb_project"),
-        wandb_run_name=train_cfg.get("wandb_run_name"),
-    )
-
-    # --- Engine ---
     engine = Engine(
         model=model,
         graph=graph,
@@ -243,11 +187,19 @@ def train_from_config(cfg: dict) -> dict[str, float]:
         neg_strategy=neg_strategy,
         eval_protocol=eval_protocol,
         config=config,
+        inductive_edges=ds.inductive_edges,
     )
     engine.logger.dataset_name = data_cfg['dataset']
 
-    # --- Train ---
+    if using_cuda:
+        torch.cuda.synchronize(device)
+    ready = perf_counter()
     best = engine.train()
+    if using_cuda:
+        torch.cuda.synchronize(device)
+    print(f"Setup: {ready - start:.2f}s | Train and eval: {perf_counter() - ready:.2f}s")
+    if using_cuda:
+        print(f"Peak allocated GPU memory: {torch.cuda.max_memory_allocated(device) / 2**20:.1f} MiB")
     return best
 
 
@@ -285,6 +237,11 @@ def _parse_overrides(override_strs: list[str]) -> dict:
     return result
 
 
+def train_from_yaml(path: str | Path, overrides=()) -> dict[str, float]:
+    cfg = merge_config(load_config(path), _parse_overrides(overrides))
+    return train_from_config(cfg)
+
+
 def main():
     parser = argparse.ArgumentParser(description="TGEngine YAML-driven trainer")
     parser.add_argument("config", type=str, help="Path to YAML config file")
@@ -292,12 +249,7 @@ def main():
                         help="Override config values: key.path=value")
     args = parser.parse_args()
 
-    cfg = load_config(args.config)
-    if args.override:
-        overrides = _parse_overrides(args.override)
-        cfg = merge_config(cfg, overrides)
-
-    train_from_config(cfg)
+    train_from_yaml(args.config, args.override)
 
 
 if __name__ == "__main__":

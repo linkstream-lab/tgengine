@@ -5,6 +5,8 @@ Demonstrates how to define a new model in TGEngine:
 2. Implement forward() with neural network logic
 """
 
+from dataclasses import replace
+
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -23,8 +25,10 @@ class DyGMamba(TemporalModel):
         co_occurrence=False,
     )
 
-    def __init__(self, d_model: int = 172, d_edge: int = 172, n_layers: int = 2):
+    def __init__(self, d_model: int = 172, d_edge: int = 172, n_layers: int = 2,
+                 K: int = gather_spec.neighbors.k):
         super().__init__()
+        self.gather_spec = replace(self.gather_spec, neighbors=NeighborSpec(k=K))
         self.time_enc = Time2Vec(d_model)
         self.feat_proj = nn.Linear(d_edge + d_model, d_model)
         self.encoder = MambaSeqEncoder(d_model, n_layers)

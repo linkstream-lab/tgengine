@@ -1,0 +1,8 @@
+data:
+  dataset: reddit
+  root: datasets
+
+model:
+  name: dygformer
+  K: 63
+  patch_size: 2

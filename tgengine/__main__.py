@@ -1,7 +1,7 @@
 """TGEngine CLI entry point.
 
 Usage:
-    python -m tgengine train configs/dygformer_wiki.yaml
+    python -m tgengine train configs/dygformer/wikipedia.yaml
     python -m tgengine download wikipedia reddit
     python -m tgengine list-models
     python -m tgengine list-datasets
@@ -10,16 +10,12 @@ Usage:
 from __future__ import annotations
 
 import argparse
-import sys
 
 
 def cmd_train(args):
     """Run training from a YAML config."""
-    from tgengine.run import main as run_main
-    sys.argv = ["tgengine", "--config", args.config]
-    if args.overrides:
-        sys.argv.extend(args.overrides)
-    run_main()
+    from tgengine.run import train_from_yaml
+    train_from_yaml(args.config, args.overrides)
 
 
 def cmd_download(args):

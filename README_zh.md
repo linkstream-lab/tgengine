@@ -55,29 +55,15 @@ pip install -e ".[dev]"
 
 ## 快速开始
 
-### 10 行训练 DyGFormer
+### 在 Wikipedia 上训练 DyGFormer
 
 ```python
-from tgengine import (
-    load_dataset, TemporalGraph, Engine, TrainConfig,
-    APEval, RandomNegative, DyGFormer,
-)
+from tgengine.run import train_from_config
 
-dataset = load_dataset("wikipedia", dataset_path="datasets")
-graph = TemporalGraph(dataset.num_nodes, buffer_size=32,
-                      edge_feat_dim=dataset.edge_feat_dim, device="cuda")
-
-model = DyGFormer(d_edge=172, d_time=100, K=32, num_layers=2, num_heads=2)
-engine = Engine(
-    model, graph,
-    train_batches=dataset.get_batches("train", 200),
-    val_batches=dataset.get_batches("val", 200),
-    test_batches=dataset.get_batches("test", 200),
-    neg_strategy=RandomNegative(dataset.num_nodes),
-    eval_protocol=APEval(),
-    config=TrainConfig(epochs=100, lr=1e-4, device="cuda"),
-)
-results = engine.train()  # {"ap": 0.990}
+results = train_from_config({
+    "model": {"name": "dygformer", "K": 32},
+    "data": {"dataset": "wikipedia", "root": "datasets"},
+})
 ```
 
 ### 添加新模型（约 60 行）

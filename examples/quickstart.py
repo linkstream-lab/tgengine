@@ -6,17 +6,8 @@ Usage:
 """
 
 import argparse
-import torch
 
-from tgengine import (
-    DyGFormer,
-    Engine,
-    TrainConfig,
-    APEval,
-    RandomNegative,
-    TemporalGraph,
-    load_dataset,
-)
+from tgengine.run import train_from_config
 
 
 def main():
@@ -28,42 +19,12 @@ def main():
     parser.add_argument("--result_dir", default=None)
     args = parser.parse_args()
 
-    dataset = load_dataset(args.dataset, dataset_path=args.data_root)
-    K = 32
-    graph = TemporalGraph(
-        dataset.num_nodes,
-        buffer_size=K,
-        edge_feat_dim=dataset.edge_feat_dim,
-        device=args.device,
-    )
-
-    model = DyGFormer(
-        d_edge=dataset.edge_feat_dim,
-        d_time=100,
-        K=K,
-        num_layers=2,
-        num_heads=2,
-    )
-
-    engine = Engine(
-        model=model,
-        graph=graph,
-        train_batches=dataset.get_batches("train", 200, device=args.device),
-        val_batches=dataset.get_batches("val", 200, device=args.device),
-        test_batches=dataset.get_batches("test", 200, device=args.device),
-        neg_strategy=RandomNegative(dataset.num_nodes),
-        eval_protocol=APEval(include_auc=True),
-        config=TrainConfig(
-            epochs=args.epochs,
-            lr=1e-4,
-            device=args.device,
-            eval_strategy="adaptive",
-            result_dir=args.result_dir,
-        ),
-        inductive_edges=dataset.inductive_edges,
-    )
-
-    results = engine.train()
+    results = train_from_config({
+        "model": {"name": "dygformer", "K": 32},
+        "data": {"dataset": args.dataset, "root": args.data_root},
+        "training": {"epochs": args.epochs, "device": args.device, "result_dir": args.result_dir},
+        "eval": {"name": "ap", "include_auc": True},
+    })
     print(f"\nFinal test metrics: {results}")
 
 

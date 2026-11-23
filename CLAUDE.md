@@ -104,27 +104,7 @@ tgengine/
 
 ## GPU 使用约束（重要）
 
-服务器 `scnu` 有 4 张 GPU，编号如下：
-
-```
-nvidia-smi GPU 0: RTX 3090 (25.3 GB) 
-nvidia-smi GPU 1: RTX 4080 (16.7 GB) ← 优先用，快一点
-nvidia-smi GPU 2: RTX 3090 (25.3 GB) 
-nvidia-smi GPU 3: RTX 3090 (25.3 GB)
-```
-
-⚠️ **注意：nvidia-smi 编号 ≠ CUDA device 编号（取决于 CUDA_DEVICE_ORDER）**
-
-**不设置 `CUDA_DEVICE_ORDER`（默认，2026-05-30 实测当前服务器状态）：**
-
-**所有在 scnu 上运行的脚本，不得设置 `CUDA_DEVICE_ORDER`，且必须设置 `CUDA_VISIBLE_DEVICES=1`**：
-
-```bash
-CUDA_VISIBLE_DEVICES=1 python benchmarks/xxx.py
-CUDA_VISIBLE_DEVICES=1 conda run -n PyGBase python -m pytest tests/ -v
-```
-
-早期开发：RTX 4080 显存 16.7 GB；Reddit ring buffer 在 K=32 时约 14.8 GB，需自动降到 K≤17。
+scnu 的可用设备、环境变量及 PCI 映射核对见 [AGENTS.md 的 GPU 使用约束](AGENTS.md#1-gpu-使用)。
 
 ## 开发规范
 

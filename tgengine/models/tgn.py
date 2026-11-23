@@ -12,6 +12,7 @@ Lifecycle (managed by Engine):
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Any, Optional
 
 import torch
@@ -41,8 +42,10 @@ class TGN(TemporalModel):
         d_model: int = 172,
         d_edge: int = 172,
         n_gru_layers: int = 1,
+        K: int = gather_spec.neighbors.k,
     ):
         super().__init__()
+        self.gather_spec = replace(self.gather_spec, neighbors=NeighborSpec(k=K))
         self.num_nodes = num_nodes
         self.d_model = d_model
         self.d_edge = d_edge

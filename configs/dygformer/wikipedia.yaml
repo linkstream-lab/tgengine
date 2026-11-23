@@ -24,7 +24,7 @@ training:
   checkpoint_dir: null
 
 data:
-  root: /mnt/home/gyq/CodeBase/Graph/DG_Data
+  root: datasets
   dataset: wikipedia
 
 negative_sampling:

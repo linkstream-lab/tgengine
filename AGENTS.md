@@ -8,7 +8,7 @@
 - 只用 `CUDA_VISIBLE_DEVICES=1`（RTX 4080，16.7GB）。GPU 0/2/3 是同学的，禁止占用。
 - 不设置 `CUDA_DEVICE_ORDER`。
 - GPU 1 可能被其他用户（如 hzx）占用，运行前先 `nvidia-smi` 查剩余显存。显存紧时降 batch_size / K，不要硬冲 OOM。
-- 详见 CLAUDE.md「GPU 使用约束」。
+- 2026-11-23 在 scnu 只读核对 PCI 地址时，发现上述环境下 CUDA 逻辑卡 0 指向 RTX 3090（18:00.0），而获准使用的 RTX 4080 是 3B:00.0。运行 GPU 工作负载前须核对实际型号与 PCI 地址；映射不符时使用 CPU。
 
 ## 2. Mamba fast-path 必须用 glibc 2.39 启动
 

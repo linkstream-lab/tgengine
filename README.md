@@ -83,30 +83,15 @@ Optional: [`mamba-ssm`](https://github.com/state-spaces/mamba) for DyGMamba (`pi
 
 ## 🚀 Quick Start
 
-### Train DyGFormer on Wikipedia in 10 lines
+### Train DyGFormer on Wikipedia
 
 ```python
-from tgengine import (
-    load_dataset, TemporalGraph, Engine, TrainConfig,
-    APEval, RandomNegative, DyGFormer,
-)
+from tgengine.run import train_from_config
 
-dataset = load_dataset("wikipedia", dataset_path="datasets")
-graph   = TemporalGraph(dataset.num_nodes, buffer_size=32,
-                        edge_feat_dim=dataset.edge_feat_dim, device="cuda")
-
-model   = DyGFormer(d_edge=172, d_time=100, K=32, num_layers=2, num_heads=2)
-engine  = Engine(
-    model, graph,
-    train_batches  = dataset.get_batches("train", batch_size=200),
-    val_batches    = dataset.get_batches("val",   batch_size=200),
-    test_batches   = dataset.get_batches("test",  batch_size=200),
-    neg_strategy   = RandomNegative(dataset.num_nodes),
-    eval_protocol  = APEval(),
-    config         = TrainConfig(epochs=100, lr=1e-4, device="cuda"),
-)
-results = engine.train()
-# → {"ap": 0.9908}
+results = train_from_config({
+    "model": {"name": "dygformer", "K": 32},
+    "data": {"dataset": "wikipedia", "root": "datasets"},
+})
 ```
 
 ### Define Your Own Model (~60 lines)
@@ -159,7 +144,7 @@ results = run_experiment(build_fn, seeds=[1, 2, 3, 4, 5], result_dir="results/")
 ### CLI Training
 
 ```bash
-python -m tgengine run --config configs/dygformer_wiki.yaml
+python -m tgengine train configs/dygformer/reddit.yaml
 ```
 
 ---
@@ -476,37 +461,15 @@ dataset = load_dataset("reddit", dataset_path="/data/DG_Data")  # custom path
 
 ### YAML-driven experiments
 
-```yaml
-# configs/dygformer_wiki.yaml
-model:
-  name: DyGFormer
-  d_edge: 172
-  d_time: 100
-  K: 32
-  num_layers: 2
-  num_heads: 2
-
-train:
-  epochs: 100
-  lr: 1.0e-4
-  batch_size: 200
-  eval_strategy: adaptive
-  loss_threshold: 0.02
-  patience: 20
-  device: cuda
-
-dataset:
-  name: wikipedia
-  path: datasets
-```
+Run the [DyGFormer Reddit configuration](configs/dygformer/reddit.yaml) with a local dataset directory:
 
 ```bash
-python -m tgengine run --config configs/dygformer_wiki.yaml
+python -m tgengine train configs/dygformer/reddit.yaml data.root=datasets training.batch_size=200
 ```
 
 ### Structured Output
 
-Every run produces a machine-readable `result.json`:
+Set `training.result_dir` to save a machine-readable `result.json`:
 
 ```json
 {

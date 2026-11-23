@@ -17,11 +17,13 @@ class TrainLogger:
     def __init__(self, model_name: str = "", dataset_name: str = ""):
         self.model_name = model_name
         self.dataset_name = dataset_name
+        self._device = "cpu"
         self._epoch_start: float = 0.0
 
     def log_start(self, config) -> None:
         """Print a startup banner with config summary."""
         device = config.device
+        self._device = device
         lines = [
             "=" * 60,
             f"  TGEngine — {self.model_name} on {self.dataset_name}",
@@ -29,8 +31,8 @@ class TrainLogger:
             f"  device: {device}",
         ]
         if device.startswith("cuda") and torch.cuda.is_available():
-            gpu_name = torch.cuda.get_device_name(0)
-            mem_total = torch.cuda.get_device_properties(0).total_memory / 1e9
+            gpu_name = torch.cuda.get_device_name(device)
+            mem_total = torch.cuda.get_device_properties(device).total_memory / 1e9
             lines.append(f"  GPU: {gpu_name} ({mem_total:.1f} GB)")
         lines += [
             f"  epochs: {config.epochs}, patience: {config.patience or 'off'}",
@@ -55,8 +57,8 @@ class TrainLogger:
     ) -> None:
         elapsed = time.perf_counter() - self._epoch_start
         mem_str = ""
-        if torch.cuda.is_available():
-            mem_mb = torch.cuda.max_memory_allocated() / 1e6
+        if self._device.startswith("cuda"):
+            mem_mb = torch.cuda.max_memory_allocated(self._device) / 1e6
             mem_str = f" mem={mem_mb:.0f}MB"
 
         if val_score is None:
@@ -76,6 +78,12 @@ class TrainLogger:
 
 def validate_config(config) -> None:
     """Validate TrainConfig fields. Raises ValueError with actionable messages."""
+    if config.eval_strategy not in ("all", "every_n", "adaptive"):
+        raise ValueError(f"Unknown training.eval_strategy: {config.eval_strategy}")
+    if config.eval_strategy == "every_n" and config.eval_every < 1:
+        raise ValueError("training.eval_every must be positive")
+    if config.stopping_rule not in ("primary", "all_improve"):
+        raise ValueError(f"Unknown training.stopping_rule: {config.stopping_rule}")
     if config.lr <= 0:
         raise ValueError(f"lr must be positive, got {config.lr}")
     if config.batch_size <= 0:
@@ -105,7 +113,7 @@ def check_gpu_memory(num_nodes: int, k: int, d_edge: int, device: str) -> Option
         return None
 
     est_gb = num_nodes * k * max(d_edge, 1) * 4 / 1e9
-    free_mem = torch.cuda.mem_get_info()[0] / 1e9
+    free_mem = torch.cuda.mem_get_info(device)[0] / 1e9
 
     if est_gb > free_mem * 0.8:
         return (
