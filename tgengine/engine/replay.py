@@ -44,6 +44,8 @@ def train_epoch_replay(engine, batches: list[RawBatch]) -> float:
                         train_batch(static)
                 graph.replay()
             else:
+                # An eager backward replaces parameter.grad buffers referenced by the capture.
+                graph = None
                 train_batch(raw)
             engine._raw_model.evolve(raw.src, raw.dst, raw.time, raw.edge_feat)
             if hasattr(engine.neg_strategy, "update"):

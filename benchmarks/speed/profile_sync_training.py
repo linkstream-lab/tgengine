@@ -1,7 +1,7 @@
 """Profile a warm window of synchronous single-GPU training with PyTorch or Nsight."""
 
 import argparse
-from contextlib import ExitStack
+from contextlib import ExitStack, nullcontext
 from functools import wraps
 from pathlib import Path
 from unittest.mock import patch
@@ -27,6 +27,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("config")
     parser.add_argument("--data-root", required=True)
+    parser.add_argument("--replay", action="store_true", help="require CUDA Graph batch replay")
     backend = parser.add_mutually_exclusive_group(required=True)
     backend.add_argument("--trace", type=Path, help="PyTorch Chrome trace (.json or .json.gz)")
     backend.add_argument("--nsight", action="store_true", help="Nsight Systems cudaProfilerApi capture")
@@ -40,20 +41,29 @@ def main():
     cfg = load_config(args.config)
     cfg["data"]["root"] = args.data_root
 
+    if args.replay:
+        cfg.setdefault("training", {})["replay_batches"] = True
+
     def capture(engine):
-        if engine._distributed or engine.async_pipeline or engine._replay_batches:
-            raise ValueError("This capture requires the synchronous eager training path")
+        if engine._distributed or engine.async_pipeline:
+            raise ValueError("This capture requires synchronous single-GPU training")
+        if args.replay and not engine._replay_batches:
+            raise ValueError("Batch replay is unavailable for this configuration")
         if torch.device(engine.config.device).type != "cuda":
             raise ValueError("CUDA training is required")
         if len(engine.train_batches) < args.warmup + args.steps:
             raise ValueError("Not enough batches for the requested window")
         trace_range = torch.cuda.nvtx.range if args.nsight else record_function
 
-        def batches(items, **kwargs):
+        trace_graph_creation = args.nsight and engine._replay_batches
+
+        def batches(items):
             for index in range(args.warmup):
                 yield items[index]
             torch.cuda.synchronize()
-            if args.nsight:
+            if trace_graph_creation:
+                capture_window = nullcontext()
+            elif args.nsight:
                 capture_window = torch.cuda.profiler.profile()
             else:
                 capture_window = profile(activities=[ProfilerActivity.CPU, ProfilerActivity.CUDA])
@@ -66,7 +76,14 @@ def main():
                 args.trace.parent.mkdir(parents=True, exist_ok=True)
                 prof.export_chrome_trace(str(args.trace))
 
+        class ProfiledBatches(list):
+            def __iter__(self):
+                return batches(self)
+
         with ExitStack() as stack:
+            # Nsight needs graph creation metadata to trace subsequent replay submissions.
+            if trace_graph_creation:
+                stack.enter_context(torch.cuda.profiler.profile())
             for obj, method, name in [
                 (engine.neg_strategy, "sample", "negative_sampling"),
                 (engine.pipeline, "prepare", "prepare_batch"),
@@ -74,7 +91,8 @@ def main():
                 (engine, "_backward_step", "backward_and_update"),
             ]:
                 stack.enter_context(patch.object(obj, method, label(getattr(obj, method), name, trace_range)))
-            stack.enter_context(patch("tgengine.engine.tqdm", batches))
+            window = ProfiledBatches(engine.train_batches[:args.warmup + args.steps])
+            stack.enter_context(patch.object(engine, "train_batches", window))
             engine._train_epoch()
 
         return {}

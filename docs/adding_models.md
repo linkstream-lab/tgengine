@@ -154,6 +154,12 @@ results = engine.train()
 print(f"Test AP: {results['ap']:.4f}")
 ```
 
+## CUDA Graph training
+
+A model can set `supports_batch_replay = True` when its forward and backward use capture-safe CUDA operations. For a given input shape, execution must follow the same operations and use the same parameters on every step. CPU-side effects in forward run only at capture time. Negative sampling and `evolve()` run for each real batch. If forward reads persistent model state, its tensor storage must stay valid across replays and state updates must preserve event order.
+
+Set `training.replay_batches=true` in the YAML or CLI to enable the engine's replay path. The engine captures batch preparation, scoring, loss, backward, gradient clipping and Adam. A different input shape or optional field triggers an eager step. This path supports synchronous single-GPU FP32 training with a frozen one-hop graph and Triton. Configurations using task heads, AMP, distributed training, asynchronous sampling, compilation or learning-rate warmup use the regular training path. Compare predictions, gradients and optimizer state with eager training on consecutive batches, including a short batch, before declaring a model capture-safe. [Regression tests](../tests/test_feature_batch_replay.py)
+
 ## Checklist
 
 - [ ] `gather_spec` is a class attribute (not instance)

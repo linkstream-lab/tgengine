@@ -4,6 +4,32 @@
 
 TGEngine 是面向连续时间动态图（CTDG）链接预测的高性能训练/推理框架。本报告对比 TGEngine 与 DyGLib（学术界最广泛使用的 CTDG 实现库）在标准 benchmark 数据集上的端到端训练性能。
 
+## 带边特征的固定形状训练批次重放
+
+Reddit，RTX 4080，FP32，seed 42，每批 200 条事件。GraphMixer 使用 Wikipedia 配置的 K=32，DyGFormer 使用 Reddit 配置的 K=63、patch=2。GraphMixer 的 Nsight 时间线也显示主机提交开销：32 步共 14,368 个 kernel，每步 449 个；996.2 ms 的采集区间里有 623.3 ms 位于上一次 GPU 活动结束与下一次活动的 CUDA API 开始之间。
+
+| 工作负载 | eager | PyTorch compile | TGEngine 批次重放 | 重放相对 eager | 峰值预留显存（eager → 重放） |
+|---|---:|---:|---:|---:|---:|
+| GraphMixer | 20.70 ms/步 | 13.38 ms/步 | 7.96 ms/步 | 2.60× | 3154 → 3808 MiB |
+| DyGFormer | 33.32 ms/步 | 19.20 ms/步 | 17.98 ms/步 | 1.85× | 3566 → 5200 MiB |
+
+各模式先训练 32 批，再连续训练三个 96 批的窗口。表中是无 profiler 的窗口均值的中位数，包括每个窗口重新捕获图的开销。eager 和重放各取两次独立进程，compile 取一次。预留显存为 PyTorch 分配器在进程内的峰值，包含准备阶段。在这两个配置下，重放相对 compile 的吞吐分别为 1.68× 和 1.07×。这些数据衡量训练步，不含验证、测试或长期收敛。[逐窗口耗时、训练损失和显存](../benchmarks/results/reddit-batch-dispatch-4080.csv)
+
+用同一训练入口设置 `training.replay_batches=true` 即可启用。模型声明现有的 `supports_batch_replay` 能力后，带边特征的单跳历史查询也可以和前向、反向、裁剪及 Adam 更新一起捕获。逐批负采样、严格时间截断、dropout 和参数更新顺序均保留。形状或可选字段变化时转为 eager，丢弃引用旧梯度缓冲区的捕获。较高的峰值预留显存是保持此模式可选的原因。[新模型接入条件](adding_models.md#cuda-graph-training)
+
+重放后，Nsight 在两种模型各自的 32 个稳定批次中均观测到 32 次 CUDA Graph 提交和 128 次图外 kernel 提交。图内的计算仍逐批执行。采集重放可在下方 Nsight 命令中加入 `--cuda-graph-trace=node`，并给采集脚本加入 `--replay`；按 `train_batch` 范围查看热身后的提交。
+
+在 Reddit 的前四批冻结权重、开启 dropout，两个模型的平均损失、末批梯度、评估分数、逐批负样本和结束时的 CUDA 随机数状态均与 eager 逐值相同。另以非零学习率、含短批的序列检查实际 Adam 更新：参数、梯度和 Adam 矩在回归测试的浮点容差内一致。持续更新时，普通 Adam 与可捕获 Adam 的浮点轨迹可有差异，窗口 CSV 保留了各次实测损失。
+
+在独立进程中运行每个模式以复现窗口计时：
+
+```bash
+for mode in eager compile replay; do
+  python benchmarks/speed/bench_batch_dispatch.py configs/graphmixer/wikipedia.yaml --dataset reddit --data-root "$DATA_ROOT" --mode "$mode"
+  python benchmarks/speed/bench_batch_dispatch.py configs/dygformer/reddit.yaml --data-root "$DATA_ROOT" --mode "$mode"
+done
+```
+
 ## DyGFormer 的训练时间线
 
 Reddit，单张 RTX 4080，FP32，batch size 200，K=63，patch=2。两次采集均先通过常规同步训练路径更新 32 步。Nsight Systems 记录随后 32 步的 CUDA 活动和 NVTX 阶段，PyTorch Profiler 独立记录随后 8 步用于算子归因。

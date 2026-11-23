@@ -162,7 +162,7 @@ class Engine:
 
         self._replay_batches = (
             config.replay_batches and model.supports_batch_replay and graph.supports_topology_replay
-            and not model.gather_spec.neighbors.include_edge_feat and model.gather_spec.neighbors.k2 == 0
+            and model.gather_spec.neighbors.k2 == 0
             and not (tasks or config.use_amp or config.async_pipeline or config.distributed
                      or config.compile_model or config.warmup_steps)
         )

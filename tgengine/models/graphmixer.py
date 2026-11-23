@@ -56,6 +56,8 @@ class GraphMixer(TemporalModel):
             If provided, enables node encoder. Non-trainable (frozen).
     """
 
+    supports_batch_replay = True
+
     def __init__(
         self,
         d_model: int = 172,

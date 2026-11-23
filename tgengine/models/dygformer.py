@@ -70,6 +70,8 @@ class DyGFormer(TemporalModel):
         num_nodes: accepted for compatibility with configs using the former dense count tables.
     """
 
+    supports_batch_replay = True
+
     def __init__(
         self,
         d_model: int = 172,
