@@ -1,5 +1,21 @@
 # TGEngine Framework Performance Report
 
+## 全图训练时有多少有效历史（2026-11-24）
+
+tgbl-comment 共 44,314,507 条事件，训练段 31,020,155 条。统计每条训练事件发生前源和目标的有效历史长度。负例沿用当前随机策略，按训练集中 597,570 个不同目标 ID 均匀加权，表中给出所有训练查询上的精确期望。双向关联各记一次，自环产生两条关联，同时间戳的事件相互不可见。每条正事件查询源、目标和一个负目标。[完整直方图](../benchmarks/results/tgbl-comment-history-lengths.json)
+
+| 端点 | K=128 平均有效长度 | K=256 平均有效长度 | K=256 中位数 | 完全无历史 | 填满 256 个位置 |
+|---|---:|---:|---:|---:|---:|
+| 源节点 | 106.78 | 194.41 | 256 | 1.83% | 63.46% |
+| 正目标 | 106.12 | 192.39 | 256 | 1.16% | 62.36% |
+| 随机负目标 | 14.14 | 19.91 | 2 | 42.28% | 3.62% |
+
+三个角色合计，K=128 的填充位置占 40.87%，K=256 占 47.04%。随机负目标贡献了这两种长度下全部填充的 72.54% 和 65.35%。正端点在两个 K 下的中位数都达到 K，随机负目标的第 90 百分位均为 47。这些比例按位置计数，实际可回收的 GPU 时间需要在相同批次上测量。
+
+DyGMamba 的 CUDA 编码器对完全空的历史在掩码池化后给出零向量（有限数值下）。三种角色合计 15.09% 的序列满足这一条件，适合优先评估跳过其编码、回填零向量后照常计算解码与损失的代价和收益。部分非空序列采用左填充，填充位置的时间编码会进入因果卷积与递推状态，直接裁剪可能改变有效位置的输出。GraphMixer 的 token 混合与均值池化也使用填充位置。[时间编码与投影](../tgengine/models/dygmamba.py) · [Mamba 池化](../tgengine/nn/seq_encoder.py) · [GraphMixer](../tgengine/models/graphmixer.py)
+
+CPU 复现命令为 `PYTHONPATH=. python benchmarks/speed/profile_history_lengths.py --data-root "$DATA_ROOT" --output lengths.json`。统计在原有加载器划分的训练段上扫描一次。回归样例用实际 `IndexedHistory.recent().mask` 验证正端点及穷举的负端点，覆盖跨批时间戳并列、自环和历史上限。[统计脚本](../benchmarks/speed/profile_history_lengths.py) · [对照测试](../tests/test_history_length_profile.py)
+
 ## K=128 和 K=256 的特征搬运与输入投影（2026-11-23）
 
 在 tgbl-comment 完整的 44,314,507 条事件上，对每个源、目标和负目标分别查询 K 个历史位置。两侧均用 RTX 4080、FP32、两层 DyGMamba、d_model=64、batch size 200、同一共享索引、端点合批、原生 Mamba 和 CUDA Graph 重放。唯一的训练路径差异是三列历史特征如何进入投影层。[工作负载](../configs/dygmamba/tgbl-comment.yaml) · [各进程的原始窗口、验证 AP 与显存](../benchmarks/results/tgbl-comment-long-history-4080.json)
