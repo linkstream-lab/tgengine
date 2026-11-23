@@ -90,6 +90,7 @@ class PreparedBatch:
     node_labels: Optional[Tensor] = None   # (B,) or (B, C)
     edge_labels: Optional[Tensor] = None   # (B,) or (B, C)
     node_feat: Optional[Tensor] = None     # (B, d_node) raw node features for src
+    history_selection: Optional[Tensor] = None  # Unique rows in [src, dst, neg] order covering every nonempty history.
 
     @property
     def batch_size(self) -> int:

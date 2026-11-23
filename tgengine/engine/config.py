@@ -49,6 +49,7 @@ class TrainConfig:
     result_dir: Optional[str] = None
 
     replay_batches: bool = False
+    skip_empty_histories: bool = False
 
     def __post_init__(self):
         if self.use_amp and not self.device.startswith("cuda"):

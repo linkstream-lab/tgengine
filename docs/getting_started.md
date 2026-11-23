@@ -292,4 +292,6 @@ python benchmarks/speed/prepare_comment.py "$RAW/tgbl-comment_edgelist.csv" "$DA
 scripts/run_mamba.sh -m tgengine train configs/dygmamba/tgbl-comment.yaml data.root="$DATA_ROOT"
 ```
 
+For CUDA DyGMamba with endpoint batching and random negatives, add `training.skip_empty_histories=true` to the command to try skipping all-empty histories. It uses the immutable training index and CUDA Graph replay. Partially populated histories retain the configured sequence length. Batches with few empty rows use the full encoder. A run that needs both shapes can reserve extra GPU memory for a second captured training step.
+
 This configuration evaluates AP with random negatives. The official tgbl-comment benchmark uses fixed negatives and MRR. Memory and throughput measurements are reported in [the performance report](performance_report.md).

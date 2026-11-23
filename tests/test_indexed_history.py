@@ -36,6 +36,7 @@ def test_indexed_views_match_histories_and_features(device):
         ref.preload([b for group in splits for b in group])
         nodes = torch.tensor([1, 0, 2, 1, 1, 0, -1, 5], device=device)
         times = torch.tensor([1.5, 2., 2.5, 5., 12., 12., 12., 12.], device=device)
+        torch.testing.assert_close(actual.has_history(nodes, times), ref.recent(nodes, times, 1).mask[:, 0])
         for width in (True, False):
             a = actual.recent(nodes, times, 5, include_edge_feat=width)
             b = ref.recent(nodes, times, 5, include_edge_feat=width)

@@ -42,6 +42,14 @@ class DyGMamba(TemporalModel):
     def supports_batch_replay(self) -> bool:
         return self.encoder._has_mamba
 
+    @property
+    def supports_empty_history_compaction(self) -> bool:
+        return (
+            type(self) is DyGMamba and self.batch_endpoints and self.encoder._has_mamba
+            and self.gather_spec.neighbors.k > 0
+            and self.gather_spec.neighbors.for_nodes == ("src", "dst", "neg")
+        )
+
     def encode(self, batch: PreparedBatch) -> EmbeddingBundle:
         histories = (batch.src_neighbors, batch.dst_neighbors, batch.neg_neighbors)
         if (
@@ -54,12 +62,21 @@ class DyGMamba(TemporalModel):
                 for history in histories
             )
         ):
-            encoded = self._encode_history(
-                torch.cat([history.timestamps for history in histories]),
-                torch.cat([history.edge_feats for history in histories]),
-                torch.cat([history.mask for history in histories]),
-                batch.time.repeat(len(histories)),
-            )
+            timestamps = torch.cat([history.timestamps for history in histories])
+            features = torch.cat([history.edge_feats for history in histories])
+            mask = torch.cat([history.mask for history in histories])
+            queries = batch.time.repeat(len(histories))
+            selection = batch.history_selection
+            if selection is None:
+                encoded = self._encode_history(timestamps, features, mask, queries)
+            else:
+                compact = self._encode_history(
+                    timestamps.index_select(0, selection), features.index_select(0, selection),
+                    mask.index_select(0, selection), queries.index_select(0, selection),
+                )
+                encoded = compact.new_zeros((timestamps.shape[0], compact.shape[-1])).index_copy(
+                    0, selection, compact,
+                )
             src, dst, neg = encoded.split(batch.batch_size)
             return EmbeddingBundle(src=src, dst=dst, neg=neg)
 

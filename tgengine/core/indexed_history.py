@@ -115,6 +115,14 @@ class IndexedHistory(TemporalGraph):
     def advance(self, *args, **kwargs):
         raise RuntimeError("Indexed history is immutable")
 
+    def has_history(self, nodes, times):
+        valid = (nodes >= 0) & (nodes < self.num_nodes)
+        ids = nodes.long().clamp(0, self.num_nodes - 1)
+        starts = self._offsets[ids].long()
+        counts = self._offsets[ids + 1] - starts if self.counts is None else self.counts[ids]
+        first_rows = self.rows[starts.clamp_max(self.rows.numel() - 1)].long()
+        return valid & (counts > 0) & (self.table[2][first_rows] < times)
+
     def recent(self, nodes, times, k, *, include_edge_feat=True):
         src, dst, event_time, features = self.table
         if nodes.is_cuda and kernels.HAS_TRITON:

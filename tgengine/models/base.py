@@ -118,6 +118,8 @@ class TemporalModel(nn.Module, ABC):
 
     supports_batch_replay: bool = False
     supports_compact_edge_features: bool = False
+    # A deterministic encoder may accept history_selection if omitted rows always encode to zero.
+    supports_empty_history_compaction: bool = False
     compact_edge_width: int | None = None
     uses_raw_features: bool = True
     gather_spec: GatherSpec = GatherSpec()

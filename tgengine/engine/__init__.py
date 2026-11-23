@@ -167,6 +167,16 @@ class Engine:
             and not (tasks or config.use_amp or config.async_pipeline or config.distributed
                      or config.compile_model or config.warmup_steps)
         )
+        self._skip_empty_histories = False
+        if config.skip_empty_histories and self._replay_batches and model.supports_empty_history_compaction:
+            from tgengine.core.indexed_history import IndexedHistory
+            from tgengine.pipeline.negatives import RandomNegative
+
+            self._skip_empty_histories = (
+                torch.device(config.device).type == "cuda" and graph.device.type == "cuda"
+                and type(graph) is IndexedHistory and graph.counts is not None and graph._frozen
+                and type(neg_strategy) is RandomNegative
+            )
 
         self.logger = TrainLogger(
             model_name=model.__class__.__name__,

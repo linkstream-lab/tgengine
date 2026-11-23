@@ -1,53 +1,154 @@
 """Replay fixed-shape CUDA training steps on a frozen temporal graph."""
 
-from dataclasses import replace
+from dataclasses import dataclass, replace
+from math import ceil
 
 import torch
+from torch.optim import optimizer as optimizer_module
 
 from tgengine.core.batch import RawBatch
 
 
+@dataclass
+class _ReplayRoute:
+    raw: RawBatch
+    signature: dict
+    selection: torch.Tensor | None
+    graph: torch.cuda.CUDAGraph | None = None
+    gradients: tuple = ()
+
+
+def _sample_negative(engine, raw):
+    return engine.neg_strategy.sample(raw.src, raw.dst, raw.time, engine.graph, raw.edge_indices)
+
+
+def _sample(engine, raw):
+    raw.neg = _sample_negative(engine, raw)
+    return raw
+
+
+def _compaction_batches(engine, batches):
+    batch_size = engine.config.batch_size
+    rows = 3 * batch_size
+    # One aligned compact shape bounds capture memory when the number of nonempty rows changes.
+    capacity = 8 * ceil(rows * 0.9 / 8)
+    if not 0 < capacity < rows:
+        for raw in batches:
+            yield _sample(engine, raw), None
+        return
+
+    for first in range(0, len(batches), 96):
+        group = [replace(raw, neg=_sample_negative(engine, raw)) for raw in batches[first:first + 96]]
+        full = [
+            (index, raw) for index, raw in enumerate(group)
+            if raw.batch_size == batch_size and raw.neg_src is None
+        ]
+        selected = {}
+        if full:
+            nodes = torch.stack([torch.cat((raw.src, raw.dst, raw.neg)) for _, raw in full])
+            times = torch.stack([raw.time.repeat(3) for _, raw in full])
+            live = engine.graph.has_history(nodes, times)
+            selection = live.to(torch.int32).argsort(dim=1, descending=True, stable=True)[:, :capacity]
+            counts = live.sum(dim=1).tolist()
+            selected = {
+                index: indices
+                for (index, _), count, indices in zip(full, counts, selection.unbind(), strict=True)
+                if count <= capacity
+            }
+        for index, raw in enumerate(group):
+            yield raw, selected.get(index)
+
+
+def _has_execution_hooks(engine):
+    module_hooks = torch.nn.modules.module
+    if any(getattr(module_hooks, name, None) for name in (
+        "_global_forward_pre_hooks", "_global_forward_hooks",
+        "_global_backward_pre_hooks", "_global_backward_hooks",
+    )):
+        return True
+    if any(
+        module._forward_pre_hooks or module._forward_hooks
+        or module._backward_pre_hooks or module._backward_hooks
+        for module in engine.model.modules()
+    ):
+        return True
+    return any(
+        getattr(param, "_backward_hooks", None) or getattr(param, "_post_accumulate_grad_hooks", None)
+        for param in engine.model.parameters()
+    ) or any(
+        getattr(owner, name, None)
+        for owner, names in (
+            (engine.optimizer, ("_optimizer_step_pre_hooks", "_optimizer_step_post_hooks")),
+            (optimizer_module, ("_global_optimizer_pre_hooks", "_global_optimizer_post_hooks")),
+        )
+        for name in names
+    )
+
+
 def train_epoch_replay(engine, batches: list[RawBatch]) -> float:
     device = engine.graph.device
-    stream = torch.cuda.Stream(device=device)
-    total = torch.zeros((), dtype=torch.float64, device=device)
-    graph = None
-    static = None
+    compact = engine._skip_empty_histories and not _has_execution_hooks(engine)
+    parameters = tuple(engine.model.parameters()) if compact else ()
+    routes: dict[bool, _ReplayRoute] = {}
+    active = None
 
-    def train_batch(raw):
+    def train_batch(raw, selection=None):
         prepared = engine.pipeline.prepare(raw)
+        prepared.history_selection = selection
         engine.optimizer.zero_grad(set_to_none=True)
         loss = engine.model(prepared).loss
         engine._backward_step(loss)
         total.add_(loss.detach())
 
     with torch.cuda.device(device):
+        stream = torch.cuda.Stream(device=device)
         main = torch.cuda.current_stream()
-        for raw in batches:
-            raw.neg = engine.neg_strategy.sample(raw.src, raw.dst, raw.time, engine.graph, raw.edge_indices)
+        total = torch.zeros((), dtype=torch.float64, device=device)
+        routed_batches = (
+            _compaction_batches(engine, batches) if compact
+            else ((_sample(engine, raw), None) for raw in batches)
+        )
+        for raw, selection in routed_batches:
+            key = selection is not None
+            route = routes.get(key)
             tensors = {k: t for k, t in vars(raw).items() if t is not None}
-            if static is None:
-                buffers = {k: t.clone() for k, t in tensors.items()}
-                static = replace(raw, **buffers)
-                signature = {k: (t.shape, t.dtype, t.device) for k, t in buffers.items()}
-                # The first real step initializes optimizer state and library handles on the capture stream.
+            signature = {k: (t.shape, t.dtype, t.device) for k, t in tensors.items()}
+
+            if compact and raw.batch_size != engine.config.batch_size:
+                train_batch(raw)
+                active = None
+            elif route is None:
+                static = replace(raw, **{k: t.clone() for k, t in tensors.items()})
+                route = routes[key] = _ReplayRoute(
+                    static, signature, selection.clone() if key else None,
+                )
                 stream.wait_stream(main)
                 with torch.cuda.stream(stream):
-                    train_batch(static)
+                    train_batch(route.raw, route.selection)
                 main.wait_stream(stream)
-            elif signature == {k: (t.shape, t.dtype, t.device) for k, t in tensors.items()}:
-                for k, t in tensors.items():
-                    buffers[k].copy_(t)
-                if graph is None:
-                    graph = torch.cuda.CUDAGraph()
-                    with torch.cuda.graph(graph, stream=stream):
-                        train_batch(static)
-                graph.replay()
-            else:
-                # An eager backward replaces parameter.grad buffers referenced by the capture.
-                graph = None
+                active = None
+            elif route.signature != signature:
+                if not compact:
+                    route.graph = None
                 train_batch(raw)
+                active = None
+            else:
+                for name, tensor in tensors.items():
+                    getattr(route.raw, name).copy_(tensor)
+                if route.selection is not None:
+                    route.selection.copy_(selection)
+                if route.graph is None:
+                    route.graph = torch.cuda.CUDAGraph()
+                    with torch.cuda.graph(route.graph, stream=stream):
+                        train_batch(route.raw, route.selection)
+                    route.gradients = tuple(param.grad for param in parameters)
+                elif route is not active:
+                    # Each capture owns the gradients read by its captured optimizer step.
+                    for param, gradient in zip(parameters, route.gradients, strict=True):
+                        param.grad = gradient
+                route.graph.replay()
+                active = route
             engine._raw_model.evolve(raw.src, raw.dst, raw.time, raw.edge_feat)
             if hasattr(engine.neg_strategy, "update"):
                 engine.neg_strategy.update(raw.src, raw.dst)
-    return total.item()
+        return total.item()
