@@ -1,5 +1,36 @@
 # TGEngine Framework Performance Report
 
+## 时间窗口、流式更新与批量历史负采样（2026-11-25）
+
+scnu 物理 RTX 4080，PyTorch 2.9.1+cu128，FP32，batch=200。Reddit 取完整 591,723 条事件，tgbl-comment 取完整 44,314,507 条事件。两者都在训练段中点开始，固定输入，A/B 顺序交替四轮。Reddit 每轮热身 8 步、计时 32 步，大图热身 4 步、计时 16 步。表中为无 profiler 的中位数，单位为 ms/批，括号内为前后中位数之比。训练步包含数据准备、前向、反向和 Adam 更新。[Reddit 原始记录](../benchmarks/results/reddit-temporal-ops-4080.json) · [全图原始记录](../benchmarks/results/tgbl-comment-temporal-ops-4080.json)
+
+| 操作与对照 | Reddit | 全图 tgbl-comment |
+|---|---:|---:|
+| 3 窗口统计，同语义 Triton → 原生 CUDA | 0.156 → 0.132 (1.18×) | 0.119 → 0.107 (1.11×) |
+| 3 窗口 FeatureMLP 完整训练步，逐窗口 → 一次聚合 | 2.008 → 1.819 (1.10×) | 2.100 → 1.964 (1.07×) |
+| 窗口最近邻 K=128，原索引加掩码 → 融合采样 | 0.169 → 0.055 (3.09×) | 0.171 → 0.054 (3.17×) |
+| 窗口最近邻 K=256，原索引加掩码 → 融合采样 | 0.167 → 0.055 (3.03×) | 0.169 → 0.055 (3.07×) |
+| 窗口均匀无放回 K=128，GPU 随机键 top-k → Floyd 采样 | 0.505 → 0.078 (6.47×) | 0.500 → 0.081 (6.16×) |
+| 窗口均匀无放回 K=256，GPU 随机键 top-k → Floyd 采样 | 0.504 → 0.075 (6.72×) | 0.508 → 0.076 (6.67×) |
+| 每源 8 个历史负例，向量化 PyTorch → Triton | 0.343 → 0.075 (4.57×) | — |
+| 8 负例 FeatureMLP 完整训练步，包含历史池更新 | 3.484 → 3.156 (1.10×) | — |
+| 流式最近邻查询并写入新事件，K=128 | 1.313 → 0.396 (3.32×) | — |
+| 流式最近邻查询并写入新事件，K=256 | 1.342 → 0.417 (3.22×) | — |
+
+时间窗为 1 小时、1 天和 7 天。两份输入的时间单位分别为秒和天。采样对照使用 1 天窗口，产出事件行号。均匀采样基线复用 GPU 时间窗边界，给所有候选分配随机键再做 top-k。Floyd 路径只选择所需的 K 个位置。随机路径按时间边界、无放回和抽样分布验收。两条训练对照在同一轮保持负例、权重和优化器一致，脚本核对末步损失。[基准实现](../benchmarks/speed/bench_temporal_ops.py)
+
+流式实验重放 Reddit 真实端点与时间，给每条边构造 128 维 FP32 属性、每节点环容量 64。每步先查邻居再写入当前批。对照取自 `056708a` 的 `TemporalGraph`，两侧均启用 GPU 快速路径。K=256 时进程的 PyTorch 张量峰值为 **526 → 435 MiB**。该项只计读写，不包含模型。历史负采样对照使用每节点 512 槽历史池。纯抽样及带 8 个负例的训练分别计时。全图未分配该历史池。
+
+普通 CLI 另在按天计时的 40,000 条 tgbl-comment 事件上验收 FP32 DyGMamba（两层、宽 64、每批 200 个正例、每个正例 4 个历史负例、历史池容量 16、7 天均匀邻居采样）。K=128 / 256 的单轮验证 AP 为 0.7584 / 0.6989，测试 AP 为 0.7779 / 0.7053，峰值已分配显存为 6201.4 / 7563.8 MiB。单轮用于验证普通入口。这项实验没有估计完整 Mamba 训练的加速比。另一次 UCI 原始时间尺度、宽 172 的 DyGMamba 尝试在评估时出现非有限分数。
+
+复现 Reddit 数据使用以下命令。全量投影的准备方法见下文“大图上的 Mamba 训练”。在同一基准中使用投影文件的父数据目录，传入 `--dataset tgbl-comment --windows-only --widths 0.0416666666666667 1 7 --warmup 4 --steps 16`，可复现全图时间窗实验。
+
+```bash
+git show 056708a:tgengine/core/temporal_graph.py > /tmp/tgengine-previous-graph.py
+scripts/run_mamba.sh -m benchmarks.speed.bench_temporal_ops --data-root "$DATA_ROOT" \
+  --previous-graph /tmp/tgengine-previous-graph.py --output /tmp/temporal-ops.json
+```
+
 ## 训练时并行取数和上传（2026-11-24）
 
 全量 tgbl-comment，44,314,507 条事件，128 维 INT8 边特征放主存，索引放 scnu RTX 4080。FP32 DyGMamba，宽 64、两层，batch 200，使用 CUDA Graph 重放，关闭显存特征缓存。对照在同一进程内交替四轮，从相同权重、随机种子和训练中点开始，每步执行前向、反向和 Adam 更新。固定模式热身 16 步，自动模式热身 48 步（含校准），都在后续 64 步无 profiler 计时。以下列出 ms/步中位数，吞吐变化取同轮配对比的中位数。[逐轮吞吐、损失、短窗口 AP、峰值显存和时间线统计](../benchmarks/results/tgbl-comment-training-io-4080.json)
