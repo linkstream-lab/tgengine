@@ -63,4 +63,4 @@ One epoch on an RTX 4080, with batch size 200 and matched DyGLib comparison sett
 
 [Data formats and evaluation](docs/getting_started.md) · [Architecture](ARCHITECTURE.md) · [API reference](docs/api_reference.md) · [Examples](examples)
 
-[Contributing](CONTRIBUTING.md) · [Security reports](SECURITY.md) · [Software citation](CITATION.cff) · [MIT license](LICENSE)
+[Discussions](https://github.com/linkstream-lab/tgengine/discussions) · [Contributing](CONTRIBUTING.md) · [Security reports](SECURITY.md) · [Software citation](CITATION.cff) · [MIT license](LICENSE)

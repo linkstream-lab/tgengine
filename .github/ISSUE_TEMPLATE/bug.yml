@@ -1,0 +1,25 @@
+name: Bug report
+description: Report an installation failure, crash, or incorrect result.
+labels: [bug]
+body:
+  - type: textarea
+    id: behavior
+    attributes:
+      label: What happened?
+      description: Describe the expected result and what you observed. Include the relevant traceback or output.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: How can we reproduce it?
+      description: Include the command, preset or minimal configuration, and a small public or synthetic input if needed.
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      description: Include the TGEngine version or commit, Python and PyTorch versions, OS, and GPU or CPU model.
+    validations:
+      required: true

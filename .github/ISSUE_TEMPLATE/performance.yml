@@ -1,0 +1,24 @@
+name: Performance report
+description: Report a slowdown, memory regression, or measured optimization opportunity.
+body:
+  - type: textarea
+    id: workload
+    attributes:
+      label: Workload and environment
+      description: Include the commit, hardware, PyTorch/CUDA version, dataset size, model, batch size, history length, precision, and feature placement.
+    validations:
+      required: true
+  - type: textarea
+    id: measurement
+    attributes:
+      label: What did you measure?
+      description: Give the metric, units, warm-up and measurement window. For a comparison, identify the baseline and what changed.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Reproduction
+      description: Share the preset or command. A small profiler trace or summary is welcome if you already have one. Remove private data and paths before attaching files.
+    validations:
+      required: true

@@ -63,4 +63,4 @@ metrics = train_from_yaml("dygformer/uci", overrides=["training.epochs=1"])
 
 [数据格式与评估](docs/getting_started.md) · [工程架构](ARCHITECTURE.md) · [API 参考](docs/api_reference.md) · [示例](examples)
 
-[贡献指南](CONTRIBUTING.md) · [报告安全问题](SECURITY.md) · [软件引用](CITATION.cff) · [MIT 许可证](LICENSE)
+[讨论区](https://github.com/linkstream-lab/tgengine/discussions) · [贡献指南](CONTRIBUTING.md) · [报告安全问题](SECURITY.md) · [软件引用](CITATION.cff) · [MIT 许可证](LICENSE)
