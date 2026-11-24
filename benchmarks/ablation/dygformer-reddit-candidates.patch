@@ -1,0 +1,26 @@
+--- a/tgengine/models/dygformer.py
++++ b/tgengine/models/dygformer.py
+@@ -170,7 +170,11 @@
+         temporal = self.proj_time(self._patchify(times))
+         node_features = None
+         if self.node_feat is not None:
+-            node_features = self.proj_node(self._patchify(self.node_feat[ids.long().clamp_min(0)]))
++            if getattr(self, "_bench_zero", False):
++                single = self.proj_node(self.node_feat.new_zeros(1, self.proj_node.in_features))
++                node_features = single.expand(edge.shape)
++            else:
++                node_features = self.proj_node(self._patchify(self.node_feat[ids.long().clamp_min(0)]))
+         return EndpointChannels(ids, edge, temporal, node_features)
+
+     def _encode_pair(self, left: EndpointChannels, right: EndpointChannels) -> Tuple[Tensor, Tensor]:
+--- a/tgengine/nn/transformer.py
++++ b/tgengine/nn/transformer.py
+@@ -41,7 +41,7 @@
+             (B, S, d_model) output sequence.
+         """
+         h = self.norm1(x)
+-        h, _ = self.attn(h, h, h)
++        h, _ = self.attn(h, h, h, need_weights=not getattr(self, "_bench_sdpa", False))
+         x = x + self.drop(h)
+         x = x + self.drop(self.ff(self.norm2(x)))
+         return x

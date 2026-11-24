@@ -1,5 +1,22 @@
 # TGEngine Framework Performance Report
 
+## Reddit DyGFormer 的 attention 与全零节点投影（2026-11-24）
+
+在 scnu 的 RTX 4080 上，以 `b5dfde1` 的普通 Reddit 入口为基线。K=63、patch=2、batch=200，FP32 训练，CUDA Graph 重放，GPU 常驻 FP32 边表。每个候选都从相同的参数、空 Adam 状态和 seed 42 开始，取训练中段相同的 12 批热身，再连续计时 96 批，含窗口内重新捕获。共四组交替顺序，无 profiler。所有窗口均完成 108 次参数更新。AP 使用前八个验证批次和固定评估种子。[逐窗口实测](../benchmarks/results/reddit-dygformer-attention-nodes-4080.csv)
+
+| 候选 | ms/步中位数 | 吞吐相对基线 | 短窗口 AP |
+|---|---:|---:|---:|
+| 现有实现 | 18.03 | 基线 | 0.964251 |
+| Attention 设置 `need_weights=False` | 18.21 | −1.0% | 0.963796 |
+| 全零节点表只投影一个零向量，广播到各 patch | 17.76 | +1.5% | 0.964251 |
+| 两者同时启用 | 18.03 | 约 0% | 0.963796 |
+
+关闭 dropout 后，用相同输入和权重比较正负分数、损失及所有可训练参数的梯度。全零候选逐值一致，attention 候选通过 rtol=2×10⁻⁴、atol=3×10⁻⁶ 的比较。计时使用原配置的 dropout，attention 后端切换后的随机轨迹可以不同。节点候选保留了可训练的投影偏置、权重的零梯度和第四个通道。它在四组配对中均更快，中位耗时差按 195,000 个更新外推约节省 52 秒。两个候选均留作消融，生产入口继续使用通用实现。
+
+基线另用 Nsight Systems 采集 16 个重放步，标记从首个 `train_batch` 开始到最后一次设备同步完成，共 273.05 ms。GPU kernel、拷贝和清零区间的并集为 269.59 ms，占墙钟时间的 98.7%。按 kernel 累计时长，名称含 GEMM 的矩阵乘约 143.94 ms（54.1%），通用逐元素 kernel 约 81.07 ms（30.5%），其中包含拷贝、加法及 GELU 前反向。设备时间活跃度衡量 GPU 是否有工作，SM 占用率本次未采集。这组数据支持优先研究训练计算中的中间张量读写和算子融合。
+
+复现时，在独立检出中应用[消融补丁](../benchmarks/ablation/dygformer-reddit-candidates.patch)，然后运行 `scripts/run_mamba.sh -m benchmarks.ablation.bench_dygformer_reddit_candidates --data-root "$DATA_ROOT"`。时间线采用下方 DyGFormer 的 Nsight 命令，使用 `--cuda-graph-trace=node`，并向采集脚本传入 `--replay --start-fraction .5 --warmup 12 --steps 16`。
+
 ## 单卡训练时动态选择主存预取（2026-11-24）
 
 在 scnu RTX 4080 上比较同一引擎的固定同步、固定预取和自动调度。全量 tgbl-comment 索引在显存，44,314,507 行 × 128 维 INT8 边特征在主存，有效边去重传输，scale 为 1/127。两层 CUDA DyGMamba，FP32，宽度 64，每批 200 个正事件。同一 seed 42、训练中点、相同批次和参数初始化，每种配置交替四轮。前 12 步热身，接着 64 步涵盖首次决策，再计 96 个稳态步。三个窗口内每批都完成一次 Adam 更新。下表耗时为无 profiler 的中位数，括号给出四轮范围。最右两列是另取 16 步的 Nsight Systems 时间线。[全部窗口、显存与 trace 统计](../benchmarks/results/tgbl-comment-adaptive-prefetch-4080.json)
