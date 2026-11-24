@@ -285,11 +285,39 @@ python -m tgengine train configs/feature_mlp/reddit.yaml data.root=datasets trai
 - See [API Reference](api_reference.md) for complete API documentation
 - Check `examples/` for runnable scripts
 
-### Large TGB histories with several edge features
+### Large histories, INT8 edge features and BF16
 
-For a chronological `tgbl-*` CSV, list numeric event attributes in `data.edge_columns` in the order expected by your model. TGEngine keeps these columns once per event and gathers them together from strictly earlier interactions. The default TGB input width is at least 172. With DyGMamba or GraphMixer, `data.compact_edge_features: true` carries only the selected columns through the sampler and input projection. The model retains its full projection weights and checkpoint shape. The saving depends on how many trailing columns would otherwise hold only zeros. Direct calls to `load_dataset(..., edge_columns=[...])` return the selected physical columns. The indexed training path supports immutable contiguous event splits. Budget device memory for the event table, two incidences per event and row metadata indexed by the largest raw node ID. Sorting the incidences requires temporary host memory.
+A complete YAML for a TGB-format dataset with a 128-column edge feature table:
 
-If the edge feature table exceeds GPU memory, set `data.edge_feature_device=cpu` while keeping `training.device=cuda`. The immutable index and model stay on the GPU. Training and evaluation share the feature table in host RAM. Each query gathers its batch into a pinned host buffer for transfer to the GPU. The loader and index construction must fit in host RAM. This also works without `edge_columns` on chronological datasets with contiguous splits, edge features, and no held-out inductive edges or labels. Host lookup uses eager execution. Set `training.async_pipeline=true` to prepare the next batch on a worker and compare throughput on your feature width and batch size.
+```yaml
+data:
+  root: datasets
+  dataset: tgbl-custom
+  edge_feature_dtype: int8
+  edge_feature_scale: 0.007874015748031496
+model:
+  name: dygmamba
+  d_model: 64
+  d_edge: 128
+  n_layers: 2
+  K: 256
+training:
+  device: cuda
+  batch_size: 200
+  amp_dtype: bf16
+eval:
+  name: ap
+```
+
+Run `tgengine train train.yaml`. On scnu use `scripts/run_mamba.sh -m tgengine train train.yaml` with the authorized GPU selected. Place the topology CSV (`*_edgelist.csv`) and feature sidecar (`*_edge.npy`) under `datasets/tgbl-custom/`. The NPY needs one row per original CSV event, optionally preceded by one padding row. Native INT8 values are codes. Floating-point NPY values and numeric CSV feature columns are physical values and are encoded as `round(value / scale)`. The loader rejects nonfinite or out-of-range rounded codes. For CSV inputs, use `data.edge_columns` to select and order named attributes. The model receives decoded floating-point values, including current events and historical neighbors. Omitting the encoding declaration keeps the existing input precision.
+
+The default `data.edge_feature_device: auto` places the table after allocating model weights, sampling state, topology and index metadata. It reserves headroom for the optimizer, decoded batches and activations. You can set `data.training_reserve_gib` to a specific GiB budget or force placement with `cpu` or `device`. The estimate depends on batch size, model width, depth and K. The index and model must fit on the GPU, and building the index requires host RAM. Chronological unlabeled histories support automatic placement, including DyGLib splits with held-out inductive events.
+
+For a host table, `data.host_feature_transfer: auto` samples three training positions with a separate generator. Eligible one-hop random-negative queries use valid, distinct event rows when the sample predicts at least 25% and 1 MiB per batch in savings. The GPU restores the original row order and padding. Use `dense` or `unique` to override. A background worker prefetches host batches by default, with synchronous reads for short DyGMamba steps (batch size × K ≤ 25,600). Override with `training.async_pipeline`.
+
+CUDA DyGMamba batches endpoints by default. Compatible resident FP32 configurations enable CUDA Graph replay and skip fully empty histories when the model supports it. Explicit `model.batch_endpoints`, `training.replay_batches` and `training.skip_empty_histories` take precedence. For selected or declared encoded columns, CUDA DyGMamba and GraphMixer carry physical feature widths through the input projection while preserving logical checkpoint shapes. Use `data.compact_edge_features: false` to carry the full width.
+
+Training defaults to FP32. Set `training.amp_dtype: bf16` or `fp16` to enable autocast for training and evaluation with FP32 parameters. The legacy `training.use_amp: true` selects FP16 unless a dtype is also specified. Remove an explicit `use_amp: false` when selecting a dtype. Run logs show the resolved table location, transfer mode for host tables, replay and precision. [RTX 4080 timings and validation](performance_report.md)
 
 The Mamba example queries 128 previous events per endpoint. Set `model.K=256` on the training command line to use 256. It uses the log word count of a historical comment and two UTC time-of-day features. The preparation command creates a new file; use separate output directories for different projections. On scnu use the physical RTX 4080 and the Mamba launcher described in AGENTS.md.
 
@@ -297,7 +325,5 @@ The Mamba example queries 128 previous events per endpoint. Set `model.K=256` on
 python benchmarks/speed/prepare_comment.py "$RAW/tgbl-comment_edgelist.csv" "$DATA_ROOT/tgbl-comment/events_edgelist.csv"
 scripts/run_mamba.sh -m tgengine train configs/dygmamba/tgbl-comment.yaml data.root="$DATA_ROOT"
 ```
-
-For CUDA DyGMamba with endpoint batching and random negatives, add `training.skip_empty_histories=true` to the command to try skipping all-empty histories. It uses the immutable training index and CUDA Graph replay. Partially populated histories retain the configured sequence length. Batches with few empty rows use the full encoder. For a batch of 200 positive events, the encoder uses the smallest fitting capacity among 456, 544 and 600 endpoint rows. Each shape encountered can reserve memory for its own CUDA Graph.
 
 This configuration evaluates AP with random negatives. The official tgbl-comment benchmark uses fixed negatives and MRR. Memory and throughput measurements are reported in [the performance report](performance_report.md).

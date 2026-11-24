@@ -21,7 +21,7 @@ from tgengine.pipeline.negatives import RandomNegative
 # Helpers
 # ---------------------------------------------------------------------------
 
-def _small_setup(device="cuda"):
+def _small_setup(device="cuda", **config_options):
     """Create a small Engine setup for fast testing.
 
     Graph: 30 nodes, buffer=16, edge_feat_dim=8
@@ -57,7 +57,7 @@ def _small_setup(device="cuda"):
     neg_strat = RandomNegative(N)
     eval_proto = APEval()
     config = TrainConfig(epochs=5, batch_size=8, lr=1e-3, patience=3,
-                         device=device, seed=42)
+                         device=device, seed=42, **config_options)
     engine = Engine(model, graph, train_batches, val_batches, test_batches,
                     neg_strat, eval_proto, config)
     return engine
@@ -361,6 +361,54 @@ def test_amp_training():
                     neg_strat, APEval(), config)
     best = engine.train()
     assert "ap" in best or best == {}
+
+
+def test_amp_config_preserves_legacy_use_amp():
+    assert TrainConfig().use_amp is False
+    assert TrainConfig(use_amp=False, device="cpu").effective_amp_dtype is None
+    legacy = TrainConfig(5, 8, 0.001, None, 3, "cuda", 42, False, None, True)
+    assert legacy.use_amp is True
+    assert legacy.effective_amp_dtype == "fp16"
+    explicit = TrainConfig(amp_dtype="bf16")
+    assert explicit.use_amp is True
+    assert explicit.effective_amp_dtype == "bf16"
+    assert TrainConfig(amp_dtype="fp16", use_amp=True).effective_amp_dtype == "fp16"
+
+    with pytest.raises(ValueError, match="amp_dtype"):
+        TrainConfig(amp_dtype="fp32")
+    with pytest.raises(ValueError, match="conflicts"):
+        TrainConfig(use_amp=False, amp_dtype="bf16")
+    with pytest.raises(ValueError, match="requires a CUDA device"):
+        TrainConfig(device="cpu", amp_dtype="bf16")
+
+
+@pytest.mark.parametrize("async_pipeline", [False, True])
+def test_bf16_amp_updates_fp32_parameters_and_evaluates(async_pipeline):
+    if not torch.cuda.is_available() or not torch.cuda.is_bf16_supported():
+        pytest.skip("CUDA BF16 is required")
+    engine = _small_setup(amp_dtype="bf16", async_pipeline=async_pipeline, replay_batches=True)
+    observed_dtypes = []
+    hook = engine.model.output_layer.register_forward_hook(
+        lambda module, args, output: observed_dtypes.append(output.dtype)
+    )
+    weight = engine.model.output_layer.weight
+    original = weight.detach().clone()
+    try:
+        assert not engine.scaler.is_enabled()
+        assert not engine._replay_batches
+        original_dtype = torch.get_autocast_dtype("cuda")
+        assert engine._train_epoch() > 0
+        assert observed_dtypes and set(observed_dtypes) == {torch.bfloat16}
+        assert all(parameter.dtype == torch.float32 for parameter in engine.model.parameters())
+        assert not torch.equal(weight, original)
+
+        observed_dtypes.clear()
+        assert 0.0 <= engine._evaluate(engine.val_batches)["ap"] <= 1.0
+        assert observed_dtypes and set(observed_dtypes) == {torch.bfloat16}
+        assert torch.get_autocast_dtype("cuda") == original_dtype
+        assert not torch.is_autocast_enabled()
+    finally:
+        hook.remove()
 
 
 def test_adaptive_eval_skips_epochs():

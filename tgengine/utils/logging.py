@@ -38,7 +38,7 @@ class TrainLogger:
             f"  epochs: {config.epochs}, patience: {config.patience or 'off'}",
             f"  eval: {config.eval_strategy}",
             f"  lr: {config.lr}, batch_size: {config.batch_size}",
-            f"  amp: {config.use_amp}, grad_clip: {config.grad_clip}",
+            f"  AMP: {config.effective_amp_dtype or 'off'}, grad_clip: {config.grad_clip}",
             "=" * 60,
         ]
         print("\n".join(lines))

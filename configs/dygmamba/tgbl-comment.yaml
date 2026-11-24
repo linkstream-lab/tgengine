@@ -14,7 +14,6 @@ model:
 training:
   batch_size: 200
   device: cuda
-  use_amp: false
   replay_batches: true
 
 eval:

@@ -18,7 +18,7 @@ class TrainConfig:
     seed: int = 42
     async_pipeline: bool = False
     checkpoint_dir: Optional[str] = None
-    use_amp: bool = False
+    use_amp: bool | None = None
     grad_clip: float = 1.0
     compile_model: bool = False
     warmup_steps: int = 0
@@ -50,10 +50,22 @@ class TrainConfig:
 
     replay_batches: bool = False
     skip_empty_histories: bool = False
+    amp_dtype: Literal["bf16", "fp16"] | None = field(default=None, kw_only=True)
 
     def __post_init__(self):
+        if self.amp_dtype not in (None, "bf16", "fp16"):
+            raise ValueError("training.amp_dtype must be 'bf16' or 'fp16'")
+        if self.use_amp is not None and type(self.use_amp) is not bool:
+            raise ValueError("training.use_amp must be a boolean")
+        if self.use_amp is False and self.amp_dtype is not None:
+            raise ValueError("training.amp_dtype conflicts with training.use_amp=false")
+        self.use_amp = bool(self.use_amp or self.amp_dtype is not None)
         if self.use_amp and not self.device.startswith("cuda"):
             raise ValueError(
-                f"use_amp=True requires a CUDA device, but device='{self.device}'. "
-                "Set use_amp=False when running on CPU."
+                f"AMP requires a CUDA device, but device='{self.device}'. "
+                "Set use_amp=False and omit amp_dtype when running on CPU."
             )
+
+    @property
+    def effective_amp_dtype(self) -> Literal["bf16", "fp16"] | None:
+        return (self.amp_dtype or "fp16") if self.use_amp else None

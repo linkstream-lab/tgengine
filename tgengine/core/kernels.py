@@ -167,6 +167,18 @@ if HAS_TRITON:
         tl.store(out_feats + slot[:, None] * WIDTH + col[None, :], values,
                  (slot[:, None] < slots) & (col[None, :] < WIDTH))
 
+    @triton.jit
+    def _unpack_int8_host_features(packed, inverse, output, size,
+                                   WIDTH: tl.constexpr, RAW_WIDTH: tl.constexpr,
+                                   PAD_OFFSET: tl.constexpr, SCALE: tl.constexpr,
+                                   BLOCK: tl.constexpr):
+        pos = tl.program_id(0).to(tl.int64) * BLOCK + tl.arange(0, BLOCK)
+        column = pos % WIDTH
+        row = tl.load(inverse + pos // WIDTH, pos < size, other=0) - PAD_OFFSET
+        code = tl.load(packed + row * RAW_WIDTH + column,
+                       (pos < size) & (row >= 0) & (column < RAW_WIDTH), other=0)
+        tl.store(output + pos, code.to(tl.float32) * SCALE, pos < size)
+
 
 # ============================================================================
 # Python wrappers
@@ -357,6 +369,18 @@ def indexed_recent(offsets, rows, times, counts, nodes, cutoffs, k):
                 counts, True,
             )
     return ids, timestamps, mask
+
+
+def unpack_int8_host_features(packed, inverse, width, padding, scale):
+    values = torch.empty((*inverse.shape, width), dtype=torch.float32, device=packed.device)
+    if values.numel():
+        block = 512
+        with torch.cuda.device(packed.device):
+            _unpack_int8_host_features[(triton.cdiv(values.numel(), block),)](
+                packed, inverse, values, values.numel(), width, packed.size(1),
+                int(padding), scale, block,
+            )
+    return values
 
 
 def indexed_recent_features(offsets, rows, table, counts, nodes, cutoffs, k, width):

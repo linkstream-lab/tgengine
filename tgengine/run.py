@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import inspect
+import math
 from pathlib import Path
 from time import perf_counter
 from typing import Any
@@ -103,15 +104,19 @@ def _build_eval_protocol(cfg: dict, dataset_info: dict, device: str):
 def train_from_config(cfg: dict) -> dict[str, float]:
     """Train from the same configuration mapping accepted by the YAML CLI."""
     from tgengine.core.dataset import PAD_FEAT_DIM, load_dataset
+    from tgengine.core.edge_encoding import validate_edge_feature_encoding
     from tgengine.core.temporal_graph import TemporalGraph
     from tgengine.engine import Engine, TrainConfig
+    from tgengine.engine.feature_placement import auto_host_transfer, training_reserve
 
     _check_keys("config", cfg, {"data", "model", "training", "negative_sampling", "eval"})
     for section, options in cfg.items():
         if not isinstance(options, dict):
             raise ValueError(f"{section} must be a mapping")
     data_cfg = cfg.get("data", {})
-    _check_keys("data", data_cfg, {"root", "dataset", "edge_columns", "compact_edge_features", "edge_feature_device"})
+    _check_keys("data", data_cfg, {"root", "dataset", "edge_columns", "compact_edge_features",
+                                    "edge_feature_device", "edge_feature_dtype", "edge_feature_scale",
+                                    "training_reserve_gib", "host_feature_transfer"})
     if not data_cfg.get("dataset"):
         raise ValueError("Missing data.dataset")
 
@@ -124,14 +129,17 @@ def train_from_config(cfg: dict) -> dict[str, float]:
     if "K" in model_cfg and (type(model_cfg["K"]) is not int or model_cfg["K"] < 1):
         raise ValueError("model.K must be a positive integer")
     columns = data_cfg.get("edge_columns")
-    feature_device = data_cfg.get("edge_feature_device", "device")
-    if feature_device not in ("device", "cpu"):
-        raise ValueError("data.edge_feature_device must be 'device' or 'cpu'")
-    compact = data_cfg.get("compact_edge_features", False)
-    if type(compact) is not bool:
-        raise ValueError("data.compact_edge_features must be a boolean")
-    if compact and (columns is None or not cls.supports_compact_edge_features):
-        raise ValueError("data.compact_edge_features requires edge_columns and a supporting model")
+    scale = validate_edge_feature_encoding(data_cfg.get("edge_feature_dtype"), data_cfg.get("edge_feature_scale"))
+    feature_device = data_cfg.get("edge_feature_device", "auto")
+    if feature_device not in ("auto", "device", "cpu"):
+        raise ValueError("data.edge_feature_device must be 'auto', 'device' or 'cpu'")
+    transfer = data_cfg.get("host_feature_transfer", "auto")
+    if transfer not in ("auto", "dense", "unique"):
+        raise ValueError("data.host_feature_transfer must be 'auto', 'dense' or 'unique'")
+    reserve = data_cfg.get("training_reserve_gib")
+    if reserve is not None and (type(reserve) not in (int, float) or not math.isfinite(reserve) or reserve < 0):
+        raise ValueError("data.training_reserve_gib must be a finite nonnegative number")
+    compact_supported = cls.supports_compact_edge_features and (columns is not None or scale is not None)
 
     train_cfg = cfg.get("training", {})
     _check_keys("training", train_cfg, inspect.signature(TrainConfig).parameters)
@@ -155,6 +163,9 @@ def train_from_config(cfg: dict) -> dict[str, float]:
 
     seed_everything(config.seed)
     using_cuda = torch.device(device).type == "cuda"
+    compact = data_cfg.get("compact_edge_features", compact_supported and using_cuda)
+    if type(compact) is not bool or (compact and not compact_supported):
+        raise ValueError("data.compact_edge_features requires edge_columns or an encoded table and a supporting model")
     if using_cuda:
         torch.cuda.synchronize(device)
         torch.cuda.reset_peak_memory_stats(device)
@@ -162,9 +173,13 @@ def train_from_config(cfg: dict) -> dict[str, float]:
     options = {"load_eval_negatives": "eval" not in cfg or eval_name == "mrr"}
     if columns is not None:
         options["edge_columns"] = columns
+    if scale is not None:
+        options.update(edge_feature_dtype="int8", edge_feature_scale=scale)
     ds = load_dataset(data_cfg["dataset"], data_cfg.get("root", "."), load_features=cls.uses_raw_features, **options)
     width = ds.edge_feat_dim if columns is None else max(PAD_FEAT_DIM, ds.edge_feat_dim)
-    if columns is not None and cls.supports_compact_edge_features:
+    if scale is not None and data_cfg["dataset"].startswith("tgbl-"):
+        width = max(PAD_FEAT_DIM, ds.edge_feat_dim)
+    if (columns is not None or scale is not None) and "d_edge" in inspect.signature(cls).parameters:
         width = model_cfg.get("d_edge", width)
         if type(width) is not int or width < ds.edge_feat_dim:
             raise ValueError("model.d_edge must cover every selected edge column")
@@ -190,13 +205,22 @@ def train_from_config(cfg: dict) -> dict[str, float]:
         model_cfg.setdefault("node_feat", ds.node_feat)
     if "node_raw_features" in inspect.signature(cls).parameters:
         model_cfg.setdefault("node_raw_features", ds.node_feat)
+    if using_cuda and name == "dygmamba":
+        model_cfg.setdefault("batch_endpoints", True)
     model = cls(**model_cfg)
+    neg_strategy = _build_neg_strategy(neg_cfg, dataset_info, device)
     if compact and ds.edge_feat_dim < width:
         model.compact_edge_width = ds.edge_feat_dim
     k = model.gather_spec.neighbors.k
     print(f"Model: {name}, K={k}, parameters={sum(p.numel() for p in model.parameters()):,}")
     eval_graph = None
-    if columns is None and "edge_feature_device" not in data_cfg:
+    indexable = (ds.edge_feat is not None and ds.num_edges > 0
+                 and ds.node_labels is None and ds.edge_labels is None)
+    indexed = (columns is not None or feature_device != "auto" or
+               (indexable and (using_cuda or scale is not None or "edge_feature_device" in data_cfg)))
+    if not indexed:
+        if scale is not None and feature_device == "auto":
+            print("This split uses decoded event batches and the standard history graph.")
         warning = check_gpu_memory(ds.num_nodes, k, ds.edge_feat_dim, device)
         if warning:
             print(warning)
@@ -205,12 +229,32 @@ def train_from_config(cfg: dict) -> dict[str, float]:
     else:
         from tgengine.core.indexed_history import IndexedHistory
         graph_width = ds.edge_feat_dim if compact else width
+        model.to(device)
+        reserve_bytes = training_reserve(model, model_cfg, config, graph_width, reserve) if feature_device == "auto" else 0
+        host_transfer = "dense" if transfer == "auto" else transfer
         graph, eval_graph, batches = IndexedHistory.from_dataset(
             ds, batch_size, graph_width, device, edge_feature_device=feature_device,
+            edge_feature_scale=scale, training_reserve_bytes=reserve_bytes,
+            host_feature_transfer=host_transfer,
         )
-        if using_cuda and feature_device == "cpu" and config.replay_batches:
-            print("Host-backed edge features use eager training for CPU row lookup.")
-    neg_strategy = _build_neg_strategy(neg_cfg, dataset_info, device)
+        if using_cuda:
+            on_host = graph.uses_host_edge_features
+            if on_host and transfer == "auto":
+                pool = neg_strategy.valid_dst_nodes if neg_name == "random" else None
+                host_transfer = auto_host_transfer(graph, batches[0], model.gather_spec.neighbors, pool)
+                graph.host_feature_transfer = eval_graph.host_feature_transfer = host_transfer
+            if "async_pipeline" not in train_cfg:
+                # On short Mamba steps worker dispatch costs more than the overlap.
+                short_mamba = name == "dygmamba" and batch_size * k <= 200 * 128
+                config.async_pipeline = on_host and not short_mamba
+            if "replay_batches" not in train_cfg:
+                config.replay_batches = not on_host and model.supports_batch_replay and neg_name == "random"
+            if "skip_empty_histories" not in train_cfg:
+                config.skip_empty_histories = config.replay_batches and model.supports_empty_history_compaction
+            print(f"Edge table: {graph.table[3].dtype} on {graph.table[3].device}, "
+                  f"{graph.table[3].nbytes / 2**30:.3f} GiB; training reserve {reserve_bytes / 2**30:.2f} GiB")
+            if on_host:
+                print(f"Host feature transfer: {host_transfer}; prefetch={config.async_pipeline}")
     eval_protocol = _build_eval_protocol(eval_cfg, dataset_info, device)
 
     engine = Engine(
@@ -222,9 +266,11 @@ def train_from_config(cfg: dict) -> dict[str, float]:
         neg_strategy=neg_strategy,
         eval_protocol=eval_protocol,
         config=config,
-        inductive_edges=ds.inductive_edges,
+        inductive_edges=ds.inductive_edges if eval_graph is None else None,
         preloaded_eval_graph=eval_graph,
     )
+    if indexed and using_cuda:
+        print(f"Batch replay={engine._replay_batches}, skip empty histories={engine._skip_empty_histories}")
     del train_dst, ds
     engine.logger.dataset_name = data_cfg['dataset']
 

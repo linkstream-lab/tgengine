@@ -96,10 +96,12 @@ class MixedDataset:
             feat = ds.edge_feat
             if feat is None or ds.edge_feat_dim == 0:
                 feat = torch.zeros(n, self.d_edge)
-            elif ds.edge_feat_dim < self.d_edge:
-                feat = torch.cat([feat.cpu(), torch.zeros(n, self.d_edge - ds.edge_feat_dim)], dim=1)
             else:
                 feat = feat.cpu()[:, :self.d_edge]
+                if ds.edge_feature_scale is not None:
+                    feat = feat.float().mul_(ds.edge_feature_scale)
+                if ds.edge_feat_dim < self.d_edge:
+                    feat = torch.cat([feat, torch.zeros(n, self.d_edge - ds.edge_feat_dim)], dim=1)
 
             # per-dataset split boundaries (chronological)
             train_end = int(n * (1 - val_ratio - test_ratio))

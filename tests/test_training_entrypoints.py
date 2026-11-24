@@ -133,3 +133,72 @@ def test_invalid_edge_feature_device():
     cfg = {"model": {"name": "dygmamba"}, "data": {"dataset": "custom", "edge_feature_device": "disk"}}
     with pytest.raises(ValueError, match="data.edge_feature_device"):
         train_from_config(cfg)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+@pytest.mark.parametrize("reserve, expected_device", [(0, "cuda"), (1024, "cpu")])
+def test_encoded_yaml_auto_placement(tmp_path, monkeypatch, reserve, expected_device):
+    import numpy as np
+
+    from tgengine.run import train_from_yaml
+
+    data = tmp_path / "tgbl-fixture"
+    data.mkdir()
+    (data / "fixture_edgelist.csv").write_text(
+        "src,dst,ts\n0,1,1\n0,2,2\n0,3,3\n0,4,4\n0,1,5\n0,2,6\n0,3,7\n0,4,8\n"
+    )
+    codes = np.tile(np.array([[2, -1]], dtype=np.int8), (8, 1))
+    np.save(data / "fixture_edge.npy", codes)
+    cfg = tmp_path / "train.yaml"
+    cfg.write_text(
+        f"data: {{root: '{tmp_path}', dataset: tgbl-fixture, edge_feature_dtype: int8, "
+        f"edge_feature_scale: 0.125, training_reserve_gib: {reserve}}}\n"
+        "model: {name: dygmamba, K: 128, d_model: 16, d_edge: 2, n_layers: 1}\n"
+        "training: {device: cuda, batch_size: 2}\neval: {name: ap}\n"
+    )
+
+    def check(engine):
+        graph = engine.graph
+        assert graph.table is engine._eval_graph.table
+        assert graph.table[3].dtype == torch.int8 and graph.table[3].device.type == expected_device
+        assert graph.table[3].shape == (8, 2)
+        assert engine._raw_model.batch_endpoints
+        assert engine._amp_dtype == torch.bfloat16
+        assert not engine._replay_batches
+        raw = engine.train_batches[0]
+        assert raw.edge_feat.cpu().tolist() == [[0.25, -0.125]] * 2
+        out = graph.recent(raw.src, raw.time, 2)
+        torch.testing.assert_close(out.edge_feats[out.mask], raw.edge_feat[:1])
+        return {"ap": 1.0}
+
+    if not torch.cuda.is_bf16_supported():
+        pytest.skip("requires BF16")
+    monkeypatch.setattr(Engine, "train", check)
+    assert train_from_yaml(cfg, ["training.amp_dtype=bf16"]) == {"ap": 1.0}
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+def test_host_transfer_policy_preserves_random_state_and_rejects_poor_savings(monkeypatch):
+    from types import SimpleNamespace
+
+    from tgengine.core import kernels
+    from tgengine.core.gather_spec import NeighborSpec
+    from tgengine.core.indexed_history import EventBatches
+    from tgengine.engine.feature_placement import auto_host_transfer
+
+    n = 800
+    src = torch.arange(n, device="cuda")
+    graph = SimpleNamespace(device=src.device, table=(src, src, src.double(), torch.empty(n, 128, dtype=torch.int8)),
+                            _offsets=None, rows=None, counts=None)
+    batches = EventBatches(graph.table, 0, n, 200, 128)
+    spec = NeighborSpec(k=128)
+    shape = (600, 128)
+    rows = torch.arange(600 * 128, device=src.device).view(shape)
+    mask = torch.ones(shape, device=src.device, dtype=torch.bool)
+    monkeypatch.setattr(kernels, "HAS_TRITON", True)
+    monkeypatch.setattr(kernels, "indexed_recent", lambda *args: (rows, None, mask))
+    state = torch.cuda.get_rng_state()
+    assert auto_host_transfer(graph, batches, spec, src) == "dense"
+    rows.zero_()
+    assert auto_host_transfer(graph, batches, spec, src) == "unique"
+    assert torch.equal(state, torch.cuda.get_rng_state())

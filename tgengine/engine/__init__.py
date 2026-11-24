@@ -125,6 +125,13 @@ class Engine:
             config = TrainConfig()
         validate_config(config)
 
+        amp_dtype = config.effective_amp_dtype
+        self._amp_dtype = {"bf16": torch.bfloat16, "fp16": torch.float16, None: None}[amp_dtype]
+        if amp_dtype == "bf16":
+            with torch.cuda.device(config.device):
+                if not torch.cuda.is_bf16_supported():
+                    raise ValueError(f"training.amp_dtype='bf16' is unsupported on {config.device}")
+
         # Normalize to dict form internally
         if eval_protocols is not None:
             self._eval_protocols: Dict[str, EvalProtocol] = eval_protocols
@@ -200,12 +207,17 @@ class Engine:
             )
             history = train_batches + val_batches + test_batches
             if inductive_edges is not None:
+                edge_feat = inductive_edges["edge_feat"]
+                if edge_feat is not None:
+                    edge_feat = edge_feat.to(config.device)
+                    scale = inductive_edges.get("edge_feature_scale")
+                    if scale is not None:
+                        edge_feat = edge_feat.float().mul_(scale)
                 history.append(RawBatch(
                     src=inductive_edges["src"].to(config.device),
                     dst=inductive_edges["dst"].to(config.device),
                     time=inductive_edges["time"].to(config.device),
-                    edge_feat=(inductive_edges["edge_feat"].to(config.device)
-                               if inductive_edges["edge_feat"] is not None else None),
+                    edge_feat=edge_feat,
                 ))
             self._eval_graph.preload(history)
         else:
@@ -230,7 +242,7 @@ class Engine:
             for head in self._tasks.values():
                 all_params.extend(head.parameters())
             self.optimizer = torch.optim.Adam(all_params, lr=config.lr, capturable=self._replay_batches)
-        self.scaler = torch.amp.GradScaler("cuda", enabled=config.use_amp)
+        self.scaler = torch.amp.GradScaler("cuda", enabled=self._amp_dtype == torch.float16)
         self.scheduler = self._build_scheduler() if config.warmup_steps > 0 else None
         if config.compile_model:
             self.model = torch.compile(self.model)
@@ -270,6 +282,7 @@ class Engine:
                         "lr": config.lr,
                         "patience": config.patience,
                         "use_amp": config.use_amp,
+                        "amp_dtype": amp_dtype,
                         "grad_clip": config.grad_clip,
                         "warmup_steps": config.warmup_steps,
                         "model_params": sum(p.numel() for p in model.parameters()),
@@ -431,8 +444,8 @@ class Engine:
                     state = self.optimizer.state.get(parameter)
                     if state and "step" in state:
                         state["step"] = state["step"].to(parameter.device)
-        if "scaler_state_dict" in checkpoint:
-            self.scaler.load_state_dict(checkpoint["scaler_state_dict"])
+        if scaler_state := checkpoint.get("scaler_state_dict"):
+            self.scaler.load_state_dict(scaler_state)
         if "task_heads" in checkpoint:
             for k, sd in checkpoint["task_heads"].items():
                 if k in self._tasks:
@@ -577,6 +590,7 @@ class Engine:
                 "lr": self.config.lr,
                 "grad_clip": self.config.grad_clip,
                 "use_amp": self.config.use_amp,
+                "amp_dtype": self.config.effective_amp_dtype,
                 "eval_strategy": self.config.eval_strategy,
                 "seed": self.config.seed,
             },
@@ -648,9 +662,11 @@ class Engine:
         if self.scheduler is not None:
             self.scheduler.step()
 
+    def _autocast(self):
+        return torch.amp.autocast("cuda", dtype=self._amp_dtype, enabled=self._amp_dtype is not None)
+
     def _train_epoch_sync(self, prefetch: Optional[AsyncDataPipeline] = None) -> float:
         total_loss = 0.0
-        amp_enabled = self.config.use_amp
         batches = self._sharded_batches()
         iterator = batches if prefetch is None else repeat(None, len(batches))
         if self._rank == 0:
@@ -668,7 +684,7 @@ class Engine:
                 else:
                     raw_batch, prepared = prefetch.get()
                 self.optimizer.zero_grad()
-                with torch.amp.autocast("cuda", enabled=amp_enabled):
+                with self._autocast():
                     output = self._step(prepared)
                     if self._use_tasks:
                         indep_loss = self._step_independent_heads(step_idx)
@@ -695,7 +711,6 @@ class Engine:
         pipe = self.async_pipeline
         batches = self._sharded_batches()
         total_loss = 0.0
-        amp_enabled = self.config.use_amp
         neg_has_update = hasattr(self.neg_strategy, "update")
 
         if not batches:
@@ -732,7 +747,7 @@ class Engine:
                 pipe.start_prefetch(batches[i + 1])
 
             self.optimizer.zero_grad()
-            with torch.amp.autocast("cuda", enabled=amp_enabled):
+            with self._autocast():
                 output = self._step(prepared)
                 if self._use_tasks:
                     indep_loss = self._step_independent_heads(i)
@@ -789,7 +804,7 @@ class Engine:
                                       edge_labels=rb.edge_labels)
                     prepped.append(rb)
 
-            with torch.amp.autocast("cuda", enabled=self.config.use_amp):
+            with self._autocast():
                 # Triton warmup: Mamba2/Mamba3 SSD kernels (and any triton-based
                 # model op) incur a one-time autotune compile (~5 s/kernel) on the
                 # first forward under a new shape/dtype/grad-context. Training
@@ -878,7 +893,7 @@ class Engine:
         has_params = len(head_params) > 0
         if has_params:
             probe_opt = torch.optim.Adam(head_params, lr=head_lr)
-        amp_enabled = self.config.use_amp
+            probe_scaler = torch.amp.GradScaler("cuda", enabled=self.scaler.is_enabled())
 
         head.train()
         for _ in range(epochs):
@@ -894,12 +909,13 @@ class Engine:
                     probe_opt.zero_grad()
                 # No torch.no_grad() here: encoder params are frozen (requires_grad=False)
                 # but the computation graph still needs to flow through head params.
-                with torch.amp.autocast("cuda", enabled=amp_enabled):
+                with self._autocast():
                     bundle = self._raw_model.encode(prepared)
                     out = self._route_to_head(head, task_name, bundle, prepared)
                 if has_params and out.loss.requires_grad:
-                    out.loss.backward()
-                    probe_opt.step()
+                    probe_scaler.scale(out.loss).backward()
+                    probe_scaler.step(probe_opt)
+                    probe_scaler.update()
 
         # Unfreeze encoder
         for p in self.model.parameters():

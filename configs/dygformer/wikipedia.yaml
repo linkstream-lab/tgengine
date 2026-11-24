@@ -17,10 +17,8 @@ training:
   patience: 20
   device: cuda
   seed: 42
-  use_amp: false
   grad_clip: 1.0
   warmup_steps: 0
-  async_pipeline: false
   checkpoint_dir: null
 
 data:

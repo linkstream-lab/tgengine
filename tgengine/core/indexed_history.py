@@ -9,13 +9,16 @@ from torch.nn.functional import pad
 
 from . import kernels
 from .batch import NeighborData, RawBatch
+from .edge_encoding import validate_edge_feature_encoding
 from .temporal_graph import TemporalGraph
 
 
 class EventBatches(Sequence):
-    def __init__(self, table, start, end, size, width, indices=None, negatives=None, node_features=None):
+    def __init__(self, table, start, end, size, width, indices=None, negatives=None, node_features=None,
+                 edge_feature_scale=None):
         self.table = table
         self.node_features = node_features
+        self.edge_feature_scale = edge_feature_scale
         self.negatives = negatives
         self.start, self.end = start, end
         self.size, self.width = size, width
@@ -27,13 +30,15 @@ class EventBatches(Sequence):
     def __getitem__(self, index):
         if isinstance(index, slice):
             return EventBatches(self.table, self.start, self.end, self.size, self.width,
-                                self.indices[index], self.negatives, self.node_features)
+                                self.indices[index], self.negatives, self.node_features,
+                                self.edge_feature_scale)
         first = self.start + self.indices[index] * self.size
         sl = slice(first, min(self.end, first + self.size))
         src, dst, time, features = self.table
         neg = None if self.negatives is None else self.negatives[self.indices[index]]
         node_feat = self.node_features[src[sl]] if self.node_features is not None else None
-        edge_feat = _pad_features(features[sl].to(src.device), self.width)
+        edge_feat = _pad_features(_decode_features(features[sl].to(src.device), self.edge_feature_scale),
+                                  self.width)
         return RawBatch(src[sl], dst[sl], time[sl], edge_feat,
                         neg=neg, node_feat=node_feat)
 
@@ -54,35 +59,134 @@ def _pad_features(values, width):
     return pad(values, (0, width - values.shape[-1])) if width != values.shape[-1] else values
 
 
+def _decode_features(values, scale):
+    return values.float().mul_(scale) if scale is not None else values
+
+
+def _place_features(features, device, placement, reserve):
+    if placement == "cpu":
+        return features.cpu()
+    if placement == "device" or device.type != "cuda" or features.device == device:
+        return features.to(device)
+    free, _ = torch.cuda.mem_get_info(device)
+    if features.nbytes + reserve <= free:
+        try:
+            return features.to(device)
+        except torch.cuda.OutOfMemoryError:
+            pass
+    return features.cpu()
+
+
+def _transfer_feature_rows(features, rows, device):
+    if features.requires_grad:
+        packed = torch.index_select(features, 0, rows)
+    else:
+        packed = torch.empty((rows.numel(), features.shape[1]), dtype=features.dtype,
+                             device="cpu", pin_memory=True)
+        torch.index_select(features, 0, rows, out=packed)
+    return packed.to(device, non_blocking=True)
+
+
+def _unique_host_features(features, event_rows, mask, width, scale):
+    rows, inverse = torch.unique(event_rows, sorted=True, return_inverse=True)
+    host_rows = rows.cpu()
+    padding = host_rows.numel() > 0 and host_rows[0].item() == -1
+    host_rows = host_rows[int(padding):]
+    unpack_int8 = kernels.unpack_int8_host_features if scale is not None and kernels.HAS_TRITON else None
+    if unpack_int8 is not None:
+        if not host_rows.numel():
+            return features.new_zeros((*event_rows.shape, width), dtype=torch.float32, device=event_rows.device)
+        packed = _transfer_feature_rows(features, host_rows, event_rows.device)
+        return unpack_int8(packed, inverse, width, padding, scale)
+    if not host_rows.numel() and not features.requires_grad:
+        values = features.new_zeros((*event_rows.shape, features.shape[1]), device=event_rows.device)
+    else:
+        packed = _transfer_feature_rows(features, host_rows, event_rows.device)
+        if packed.size(0) == 0:
+            # Empty index_select preserves the gradient connection when the whole query is padded.
+            values = packed.new_zeros((*event_rows.shape, features.shape[1])) + packed.sum()
+        else:
+            if padding:
+                inverse = (inverse - 1).clamp_min_(0)
+            values = packed[inverse].masked_fill_(~mask.unsqueeze(-1), 0)
+    return _decode_features(_pad_features(values, width), scale)
+
+
 def _offset_dtype(num_relations):
     return np.int32 if num_relations <= np.iinfo(np.int32).max else np.int64
 
 
+def _history_offsets(counts, dtype):
+    offsets = np.empty(counts.size + 1, dtype=dtype)
+    offsets[0] = 0
+    np.cumsum(counts, out=offsets[1:])
+    return offsets
+
+
+def _event_table(ds, scale):
+    table = ds.src, ds.dst, ds.time, ds.edge_feat
+    extra = ds.inductive_edges
+    if extra is None:
+        return table
+    if extra.get("edge_feature_scale", scale) != scale:
+        raise ValueError("Inductive edges must use the same edge_feature_scale as the dataset")
+    extra_src, extra_dst, extra_time = (extra[name] for name in ("src", "dst", "time"))
+    extra_features = extra["edge_feat"]
+    shape = (extra_src.numel(), ds.edge_feat_dim)
+    if extra_features is None:
+        extra_features = ds.edge_feat.new_zeros(shape)
+    elif extra_features.shape != shape or extra_features.dtype != ds.edge_feat.dtype:
+        raise ValueError("Inductive edge features must match the dataset width and dtype")
+    if extra_src.numel() == 0:
+        return table
+    return tuple(torch.cat((main, held_out))
+                 for main, held_out in zip(table, (extra_src, extra_dst, extra_time, extra_features), strict=True))
+
+
 class IndexedHistory(TemporalGraph):
     @classmethod
-    def from_dataset(cls, ds, batch_size, width, device, *, edge_feature_device="device"):
-        if ds.inductive_edges is not None or ds.node_labels is not None or ds.edge_labels is not None:
+    def from_dataset(cls, ds, batch_size, width, device, *, edge_feature_device="device",
+                     edge_feature_scale=None, training_reserve_bytes=0, host_feature_transfer="dense"):
+        if ds.node_labels is not None or ds.edge_labels is not None:
             raise ValueError("Indexed history requires contiguous unlabeled event splits")
         if ds.edge_feat is None or width < ds.edge_feat_dim:
             raise ValueError("Indexed history requires edge features and a sufficient output width")
-        if edge_feature_device not in ("cpu", "device"):
-            raise ValueError("edge_feature_device must be 'cpu' or 'device'")
-        if not ds.num_edges or bool((ds.time[1:] < ds.time[:-1]).any()):
-            raise ValueError("Indexed history requires nonempty chronological events")
+        if edge_feature_device not in ("auto", "cpu", "device"):
+            raise ValueError("edge_feature_device must be 'auto', 'cpu' or 'device'")
+        if host_feature_transfer not in ("dense", "unique"):
+            raise ValueError("host_feature_transfer must be 'dense' or 'unique'")
+        if (isinstance(training_reserve_bytes, bool) or not isinstance(training_reserve_bytes, int)
+                or training_reserve_bytes < 0):
+            raise ValueError("training_reserve_bytes must be a nonnegative integer")
+        dataset_scale = getattr(ds, "edge_feature_scale", None)
+        if edge_feature_scale is None:
+            edge_feature_scale = dataset_scale
+        elif dataset_scale is not None and dataset_scale != edge_feature_scale:
+            raise ValueError("edge_feature_scale must match the dataset encoding")
+        if edge_feature_scale is not None:
+            edge_feature_scale = validate_edge_feature_encoding(
+                "int8" if ds.edge_feat.dtype == torch.int8 else None, edge_feature_scale,
+            )
+        if not ds.num_edges:
+            raise ValueError("Indexed history requires nonempty events")
         graph = cls(ds.num_nodes, width, device)
-        dtype = np.int32 if ds.num_edges <= np.iinfo(np.int32).max else np.int64
-        num_relations = 2 * ds.num_edges
-        nodes = np.empty(num_relations, dtype=ds.src.numpy().dtype)
+        table = _event_table(ds, edge_feature_scale)
+        num_events = table[0].numel()
+        src, dst, ts = (col.numpy() for col in table[:3])
+        chronological = bool(np.all(ts[1:ds.num_edges] >= ts[:ds.num_edges - 1]))
+        dtype = _offset_dtype(num_events)
+        num_relations = 2 * num_events
+        nodes = np.empty(num_relations, dtype=src.dtype)
         rows = np.empty(nodes.shape, dtype=dtype)
         bounds = (0, ds.train_end, ds.val_end, ds.num_edges)
-        src, dst, ts = (col.numpy() for col in (ds.src, ds.dst, ds.time))
         for start, end in zip(bounds, bounds[1:]):
             for first in range(start, end, batch_size * 512):
                 last = min(end, first + batch_size * 512)
                 i = np.arange(last - first)
                 new_group = i % batch_size == 0
-                new_group[1:] |= ts[first + 1:last] != ts[first:last - 1]
-                # Within each batch/timestamp tie the reference orders sources before destinations.
+                if chronological:
+                    # Splitting monotonic batches at timestamp boundaries preserves the stable tie order.
+                    new_group[1:] |= ts[first + 1:last] != ts[first:last - 1]
                 starts = np.flatnonzero(new_group)
                 ends = np.append(starts[1:], len(i))
                 sizes = ends - starts
@@ -91,26 +195,48 @@ class IndexedHistory(TemporalGraph):
                 nodes[left], nodes[right] = src[first:last], dst[first:last]
                 rows[left] = rows[right] = i + first
         offset_dtype = _offset_dtype(num_relations)
-        offsets = np.empty(ds.num_nodes + 1, dtype=offset_dtype)
-        offsets[0] = 0
-        np.cumsum(np.bincount(nodes, minlength=ds.num_nodes), out=offsets[1:])
-        train_counts = np.bincount(nodes[:2 * ds.train_end], minlength=ds.num_nodes).astype(
-            offset_dtype, copy=False,
-        )
-        order = nodes.argsort(kind="stable")
+        train_size = 2 * ds.train_end
+        train_nodes = nodes[:train_size]
+        train_counts = np.bincount(train_nodes, minlength=ds.num_nodes).astype(offset_dtype, copy=False)
+        train_offsets = train_rows = None
+        if num_events > ds.num_edges:
+            # The eval graph appends all held-out edges as a single batch before stable time sorting.
+            split = ds.num_edges + num_events
+            nodes[2 * ds.num_edges:split], nodes[split:] = src[ds.num_edges:], dst[ds.num_edges:]
+            rows[2 * ds.num_edges:split] = rows[split:] = np.arange(ds.num_edges, num_events, dtype=dtype)
+        if not chronological or num_events > ds.num_edges:
+            order = np.lexsort((ts[rows], nodes))
+            train_offsets = torch.from_numpy(_history_offsets(train_counts, offset_dtype)).to(device)
+            if train_size:
+                train_order = (
+                    train_nodes.argsort(kind="stable") if chronological
+                    else np.lexsort((ts[rows[:train_size]], train_nodes))
+                )
+                train_rows = torch.from_numpy(rows[train_order]).to(device)
+        else:
+            order = nodes.argsort(kind="stable")
+        offsets = _history_offsets(np.bincount(nodes, minlength=ds.num_nodes), offset_dtype)
         graph._offsets = torch.from_numpy(offsets).to(device)
         graph.rows = torch.from_numpy(rows[order]).to(device)
-        feature_device = "cpu" if edge_feature_device == "cpu" else device
-        topology = tuple(col.to(device) for col in (ds.src, ds.dst, ds.time))
-        graph.table = (*topology, ds.edge_feat.to(feature_device))
-        graph._num_edges = ds.num_edges
+        topology = tuple(col.to(device) for col in table[:3])
+        counts = torch.from_numpy(train_counts).to(device)
+        node_features = ds.node_feat.to(device) if ds.node_feat is not None else None
+        graph.edge_feature_scale = edge_feature_scale
+        graph.host_feature_transfer = host_feature_transfer
+        graph.table = (*topology, _place_features(table[3], topology[0].device,
+                                                edge_feature_device, training_reserve_bytes))
+        graph._num_edges = num_events
         graph._frozen = True
         graph.counts = None
         train = copy(graph)
         train._num_edges = ds.train_end
-        train.counts = torch.from_numpy(train_counts).to(device)
-        node_features = ds.node_feat.to(device) if ds.node_feat is not None else None
-        batches = [EventBatches(graph.table, a, b, batch_size, width, node_features=node_features)
+        train.counts = counts
+        if train_offsets is not None:
+            train._offsets = train_offsets
+        if train_rows is not None:
+            train.rows = train_rows
+        batches = [EventBatches(graph.table, a, b, batch_size, width, node_features=node_features,
+                                edge_feature_scale=edge_feature_scale)
                    for a, b in zip(bounds, bounds[1:])]
         return train, graph, batches
 
@@ -141,14 +267,15 @@ class IndexedHistory(TemporalGraph):
         width = self.edge_feat_dim if include_edge_feat else 0
         if (nodes.is_cuda and kernels.HAS_TRITON and features.device == nodes.device
                 and 0 < k <= 1024 and not features.requires_grad):
-            return NeighborData(*kernels.indexed_recent_features(
+            ids, ts, values, mask = kernels.indexed_recent_features(
                 self._offsets, self.rows, self.table, self.counts, nodes, times, k, width,
-            ))
+            )
+            return NeighborData(ids, ts, _decode_features(values, self.edge_feature_scale), mask)
         host_features = include_edge_feat and features.device != nodes.device
-        if nodes.is_cuda and kernels.HAS_TRITON:
-            ids, ts, mask = kernels.indexed_recent(self._offsets, self.rows, event_time, self.counts,
-                                                   nodes, times, k)
-            safe = ids.long().clamp_min(0)
+        if nodes.is_cuda and kernels.HAS_TRITON and k > 0:
+            event_rows, ts, mask = kernels.indexed_recent(self._offsets, self.rows, event_time,
+                                                          self.counts, nodes, times, k)
+            safe = event_rows.long().clamp_min(0)
         else:
             valid = (nodes >= 0) & (nodes < self.num_nodes)
             n = nodes.long().clamp(0, self.num_nodes - 1)
@@ -163,22 +290,23 @@ class IndexedHistory(TemporalGraph):
                 lo = torch.where(move, mid + 1, lo)
             slots = lo[:, None] + torch.arange(-k, 0, device=nodes.device)
             mask = valid[:, None] & (slots >= start[:, None])
-            safe = self.rows[slots.clamp_min(0)].long()
+            event_rows = self.rows[slots.clamp_min(0)]
+            safe = event_rows.long()
             ts = event_time[safe].masked_fill(~mask, 0)
+            if host_features and self.host_feature_transfer == "unique":
+                event_rows = event_rows.masked_fill(~mask, -1)
         neighbors = torch.where(src[safe] == nodes[:, None], dst[safe], src[safe])
         neighbors = neighbors.int().masked_fill(~mask, self.PADDING_ID)
         if host_features:
-            host_rows = safe.reshape(-1).cpu()
-            if features.requires_grad:
-                packed = torch.index_select(features, 0, host_rows)
-            else:
-                packed = torch.empty((host_rows.numel(), features.shape[1]), dtype=features.dtype,
-                                     device="cpu", pin_memory=True)
-                torch.index_select(features, 0, host_rows, out=packed)
-            values = packed.to(nodes.device, non_blocking=True).reshape(*mask.shape, features.shape[1])
+            if self.host_feature_transfer == "unique":
+                values = _unique_host_features(features, event_rows, mask, self.edge_feat_dim,
+                                               self.edge_feature_scale)
+                return NeighborData(neighbors, ts, values, mask)
+            packed = _transfer_feature_rows(features, safe.reshape(-1).cpu(), nodes.device)
+            values = packed.reshape(*mask.shape, features.shape[1])
             values = _pad_features(values.masked_fill_(~mask.unsqueeze(-1), 0), self.edge_feat_dim)
         elif include_edge_feat:
             values = _pad_features(features[safe].masked_fill(~mask.unsqueeze(-1), 0), self.edge_feat_dim)
         else:
             values = features.new_empty((*mask.shape, 0), device=nodes.device)
-        return NeighborData(neighbors, ts, values, mask)
+        return NeighborData(neighbors, ts, _decode_features(values, self.edge_feature_scale), mask)

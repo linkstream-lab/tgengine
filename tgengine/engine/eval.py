@@ -41,6 +41,10 @@ class EvalProtocol(ABC):
         ...
 
 
+def _metric_input(values: Tensor) -> Tensor:
+    return values.float() if values.dtype == torch.bfloat16 else values
+
+
 def _coalesce_pairs(batches, limit):
     """Combine independent inference examples after their negatives have been sampled."""
     group = []
@@ -110,8 +114,8 @@ class APEval(EvalProtocol):
                 all_pos_scores.append(output.pos_score)
                 all_neg_scores.append(output.neg_score)
 
-        pos = torch.cat(all_pos_scores).sigmoid()
-        neg = torch.cat(all_neg_scores).sigmoid()
+        pos = _metric_input(torch.cat(all_pos_scores)).sigmoid()
+        neg = _metric_input(torch.cat(all_neg_scores)).sigmoid()
         predicts = torch.cat([pos, neg]).cpu().numpy()
         labels = np.concatenate([np.ones(len(pos)), np.zeros(len(neg))])
         result = {"ap": float(average_precision_score(y_true=labels, y_score=predicts))}
@@ -144,8 +148,8 @@ class AUCEval(EvalProtocol):
                 all_pos_scores.append(output.pos_score)
                 all_neg_scores.append(output.neg_score)
 
-        pos = torch.cat(all_pos_scores).sigmoid()
-        neg = torch.cat(all_neg_scores).sigmoid()
+        pos = _metric_input(torch.cat(all_pos_scores)).sigmoid()
+        neg = _metric_input(torch.cat(all_neg_scores)).sigmoid()
         predicts = torch.cat([pos, neg]).cpu().numpy()
         labels = np.concatenate([np.ones(len(pos)), np.zeros(len(neg))])
         return {"auc": float(roc_auc_score(y_true=labels, y_score=predicts))}
@@ -190,8 +194,8 @@ class ThreeWayEval(EvalProtocol):
                     all_pos_scores.append(output.pos_score)
                     all_neg_scores.append(output.neg_score)
 
-            pos = torch.cat(all_pos_scores).sigmoid()
-            neg_scores = torch.cat(all_neg_scores).sigmoid()
+            pos = _metric_input(torch.cat(all_pos_scores)).sigmoid()
+            neg_scores = _metric_input(torch.cat(all_neg_scores)).sigmoid()
             predicts = torch.cat([pos, neg_scores]).cpu().numpy()
             labels = np.concatenate([np.ones(len(pos)), np.zeros(len(neg_scores))])
             results[f"ap_{name}"] = float(average_precision_score(y_true=labels, y_score=predicts))
@@ -345,7 +349,7 @@ class NodeClsEval(EvalProtocol):
         if not all_logits:
             return {}
 
-        logits = torch.cat(all_logits)
+        logits = _metric_input(torch.cat(all_logits))
         labels = torch.cat(all_labels).long().numpy()
 
         if logits.dim() == 1:
@@ -393,8 +397,8 @@ class NodeRegEval(EvalProtocol):
         if not all_preds:
             return {}
 
-        preds = torch.cat(all_preds).numpy()
-        labels = torch.cat(all_labels).numpy()
+        preds = _metric_input(torch.cat(all_preds)).numpy()
+        labels = _metric_input(torch.cat(all_labels)).numpy()
         mae = float(mean_absolute_error(labels, preds))
         rmse = float(np.sqrt(mean_squared_error(labels, preds)))
         return {"mae": mae, "rmse": rmse}
@@ -430,7 +434,7 @@ class EdgeClsEval(EvalProtocol):
         if not all_logits:
             return {}
 
-        logits = torch.cat(all_logits)
+        logits = _metric_input(torch.cat(all_logits))
         labels = torch.cat(all_labels).long().numpy()
 
         if logits.dim() == 1:
@@ -490,8 +494,8 @@ class EdgeRegEval(EvalProtocol):
         if not all_preds:
             return {}
 
-        preds = torch.cat(all_preds).numpy()
-        labels = torch.cat(all_labels).numpy()
+        preds = _metric_input(torch.cat(all_preds)).numpy()
+        labels = _metric_input(torch.cat(all_labels)).numpy()
         return {
             "mae": float(mean_absolute_error(labels, preds)),
             "rmse": float(np.sqrt(mean_squared_error(labels, preds))),
@@ -547,7 +551,7 @@ class AnomalyEval(EvalProtocol):
         if not all_scores:
             return {}
 
-        scores = torch.cat(all_scores).numpy()
+        scores = _metric_input(torch.cat(all_scores)).numpy()
         labels = torch.cat(all_labels).long().numpy()
 
         try:

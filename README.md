@@ -141,6 +141,8 @@ results = run_experiment(build_fn, seeds=[1, 2, 3, 4, 5], result_dir="results/")
 python -m tgengine train configs/dygformer/reddit.yaml
 ```
 
+The training YAML supports scaled INT8 edge tables, automatic CUDA or host placement, and BF16 autocast. [Configuration and data layout](docs/getting_started.md#large-histories-int8-edge-features-and-bf16)
+
 ---
 
 ## 🏗 Architecture

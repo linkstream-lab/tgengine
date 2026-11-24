@@ -31,14 +31,11 @@ def measure(graph, ev, batches, pool, k, mode):
     torch.cuda.empty_cache()
     seed_everything(42)
     model = DyGMamba(d_model=64, d_edge=128, n_layers=2, K=k, batch_endpoints=True)
-    torch.set_autocast_dtype(
-        "cuda", torch.bfloat16 if mode == "bf16" else torch.float16
-    )
     config = TrainConfig(
         device="cuda",
         batch_size=200,
         async_pipeline=mode == "prefetch",
-        use_amp=mode in ("amp", "bf16"),
+        amp_dtype={"amp": "fp16", "bf16": "bf16"}.get(mode),
         replay_batches=mode in ("replay", "compact"),
         skip_empty_histories=mode == "compact",
     )
@@ -54,6 +51,9 @@ def measure(graph, ev, batches, pool, k, mode):
         config,
         preloaded_eval_graph=ev,
     )
+    if mode == "bf16":
+        # The original precision comparison used the same loss scaler in both AMP arms.
+        engine.scaler = torch.amp.GradScaler("cuda")
     assert engine.model.encoder._has_mamba and all(
         p.dtype == torch.float32 for p in model.parameters()
     )
@@ -76,7 +76,7 @@ def measure(graph, ev, batches, pool, k, mode):
         torch.cuda.max_memory_reserved(),
     )
     timed_updates = updates(engine) - warm_updates
-    with patch.object(config, "use_amp", False):
+    with patch.object(engine, "_amp_dtype", None):
         ap = engine._evaluate(batches[1][:8])["ap"]
     finite = all(map(math.isfinite, (warm_loss, loss, ap)))
     if not config.use_amp:

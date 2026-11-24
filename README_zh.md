@@ -63,6 +63,8 @@ results = train_from_config({
 })
 ```
 
+普通训练入口支持声明 INT8 边特征和解码步长，按显存余量选择整表常驻或主存分批读取，并可设置 `training.amp_dtype: bf16`。[配置示例与文件格式](docs/getting_started.md#large-histories-int8-edge-features-and-bf16)
+
 ### 添加新模型（约 60 行）
 
 ```python
