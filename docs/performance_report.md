@@ -1,5 +1,44 @@
 # TGEngine Framework Performance Report
 
+## 批量历史查询与负采样池更新（2026-11-25）
+
+scnu RTX 4080，PyTorch 2.9.1+cu128，每批 200 个正例。下面是同批输入、相同精度、无 profiler 的毫秒数。每组前后交替四轮，分别取中位数。Reddit 使用完整的 591,723 条事件，从训练段中点热身 8 批、计时 24 批。
+
+| Reddit 工作负载 | 原实现 ms/批 | 新实现 ms/批 | 加速 |
+|---|---:|---:|---:|
+| 历史负采样池更新，512 槽/节点 | 0.718 | 0.206 | 3.49× |
+| FeatureMLP 训练步，K=64，8 个历史负例，含池更新 | 3.285 | 2.694 | 1.22× |
+| 按已采样窗口行号取邻居和 172 维 FP32 边特征，K=128 | 0.277 | 0.086 | 3.21× |
+| 同上，K=256 | 0.603 | 0.124 | 4.86× |
+| 普通最近邻查询、读取并解码 172 维 INT8，K=128 | 0.204 | 0.151 | 1.35× |
+| 同上，K=256 | 0.599 | 0.208 | 2.87× |
+| 显式共邻居计数，K=128 / 256 | 0.084 / 0.128 | 0.061 / 0.062 | 1.36× / 2.06× |
+| 同上，K=512 / 1024 | 0.701 / 2.646 | 0.069 / 0.077 | 10.20× / 34.40× |
+
+历史池更新保持事件顺序、重复写入的最后赢家以及 PyTorch RNG 状态。两侧都维持原有的按节点稠密历史池，因此这项优化节约更新时间，池容量需求仍是节点数乘以每节点槽数。这组计时先用前 16 个批次填充历史池；饱和后的替换、槽位冲突和 RNG 另有逐项正确性测试。FeatureMLP 包含取数、前向、反向、Adam 和池更新。窗口实验预先固定采样行号，计时读取 400 个端点的 ID、时间、掩码和特征。普通最近邻实验每批查 600 个端点，计时包含查找及解码。仅这组 Reddit 解码对照显式声明 INT8、scale=8，比较两侧完全相同的编码值；常规自动选择在这份 Reddit 特征上使用 FP32。[历史与窗口原始记录](../benchmarks/results/reddit-batch-operators-4080.json) · [INT8 原始记录](../benchmarks/results/reddit-recent-int8-4080.json)
+
+共邻居计数对每个有效源槽判断目标历史是否包含该 ID，保留源侧重复次数。GPU 在每对历史内部排序并查找，省去了三维比较张量。K=1024 的成对测量中，PyTorch 已分配张量的峰值相差 600.2 MiB。该成绩适用于显式 `GatherSpec(co_occurrence=True)` 的历史比较；DyGFormer 模型内部的共现编码使用独立算子。[长历史原始记录](../benchmarks/results/reddit-long-membership-4080.json)
+
+全图 tgbl-comment 共 44,314,507 条事件、62,402,060 个节点 ID，使用 words、day_sin、day_cos 三个真实边属性，INT8 常驻显存、scale=0.125。两层 DyGMamba、宽度 64、FP32、每个正例配一个固定随机负例。每组在训练段中点热身 6 批、计时 16 批，窗口长度 7 天。
+
+| 全图工作负载 | K=128，原实现 → 新实现（ms/批） | K=256，原实现 → 新实现（ms/批） |
+|---|---:|---:|
+| 按已采样窗口行号取邻居及特征 | 0.290 → 0.085 | 0.303 → 0.132 |
+| 7 天最近邻窗口，DyGMamba 训练步 | 9.598 → 9.194 | 16.780 → 16.718 |
+| 普通最近邻查询，含 INT8 解码 | 0.112 → 0.076 | 0.138 → 0.092 |
+| 普通最近邻，DyGMamba 训练步 | 9.497 → 9.447 | 16.756 → 16.757 |
+
+为隔离训练状态差异，每组从同一条参考训练轨迹复制每批对应的权重和 Adam 状态，复制在计时外完成。两侧核对每批三个端点组的 ID、时间、特征与掩码，并比较末批损失。计时包含常规数据准备、前向、反向及参数更新。基准进程还保有状态副本，其显存峰值包含基准本身的开销。普通最近邻另做了四轮独立 A/B，两组 K=256 整步均约 16.8 ms。K=128 的窗口训练有约 4% 吞吐收益；K=256 时两项优化都只省了很少的整步时间。[全图逐轮结果](../benchmarks/results/tgbl-comment-batch-operators-4080.json) · [普通最近邻独立复测](../benchmarks/results/tgbl-comment-recent-int8-4080.json)
+
+在 CUDA 环境中复现以下实验。全图命令使用下文介绍的、以天为时间单位的 tgbl-comment 投影目录。
+
+```bash
+python -m benchmarks.speed.bench_batch_operators --data-root datasets --output reddit.json
+python -m benchmarks.speed.bench_batch_operators --suite long --data-root datasets --output long.json
+python -m benchmarks.speed.bench_batch_operators --suite recent --data-root datasets --edge-scale 8 --output reddit-int8.json
+python -m benchmarks.speed.bench_batch_operators --suite all --dataset tgbl-comment --data-root datasets --warmup 6 --steps 16 --output full.json
+```
+
 ## 时间窗口、流式更新与批量历史负采样（2026-11-25）
 
 scnu 物理 RTX 4080，PyTorch 2.9.1+cu128，FP32，batch=200。Reddit 取完整 591,723 条事件，tgbl-comment 取完整 44,314,507 条事件。两者都在训练段中点开始，固定输入，A/B 顺序交替四轮。Reddit 每轮热身 8 步、计时 32 步，大图热身 4 步、计时 16 步。表中为无 profiler 的中位数，单位为 ms/批，括号内为前后中位数之比。训练步包含数据准备、前向、反向和 Adam 更新。[Reddit 原始记录](../benchmarks/results/reddit-temporal-ops-4080.json) · [全图原始记录](../benchmarks/results/tgbl-comment-temporal-ops-4080.json)
