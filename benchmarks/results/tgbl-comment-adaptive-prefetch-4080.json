@@ -1,0 +1,1155 @@
+{
+  "gpu": "scnu RTX 4080 16 GB PCI 3B:00.0",
+  "dataset": "tgbl-comment",
+  "events": 44314507,
+  "train_events": 31020155,
+  "model": "DyGMamba native CUDA fast path, d_model=64, 2 layers, batched endpoints, Adam FP32",
+  "seed": 42,
+  "batch_size": 200,
+  "feature_table": "128-column host INT8, symmetric scale 1/127, valid unique rows, GPU index",
+  "validation": "first 8 validation batches, equal random negatives, AP, seed 42",
+  "timings": [
+    {
+      "k": 128,
+      "mode": "eager",
+      "async_pipeline": false,
+      "rep": 0,
+      "first_batch": 77550,
+      "warmup": {
+        "batches": 12,
+        "updates": 12,
+        "elapsed_s": 2.4994705701246858,
+        "peak_allocated_bytes": 2765484032,
+        "peak_reserved_bytes": 2818572288,
+        "loss": 1.1953206012646358,
+        "schedule": null
+      },
+      "calibration": {
+        "batches": 64,
+        "updates": 64,
+        "elapsed_s": 0.800088563002646,
+        "peak_allocated_bytes": 2765484032,
+        "peak_reserved_bytes": 2818572288,
+        "loss": 0.7195270583033562,
+        "schedule": null
+      },
+      "warmup_and_calibration_elapsed_s": 3.2995591331273317,
+      "steady": {
+        "batches": 96,
+        "updates": 96,
+        "elapsed_s": 1.2143492000177503,
+        "peak_allocated_bytes": 2765484032,
+        "peak_reserved_bytes": 2818572288,
+        "loss": 0.6307204111168782,
+        "schedule": null
+      },
+      "val_ap": 0.9599457490566107
+    },
+    {
+      "k": 128,
+      "mode": "prefetch",
+      "async_pipeline": true,
+      "rep": 0,
+      "first_batch": 77550,
+      "warmup": {
+        "batches": 12,
+        "updates": 12,
+        "elapsed_s": 0.17349733971059322,
+        "peak_allocated_bytes": 2766090240,
+        "peak_reserved_bytes": 2862612480,
+        "loss": 1.195320596297582,
+        "schedule": null
+      },
+      "calibration": {
+        "batches": 64,
+        "updates": 64,
+        "elapsed_s": 0.9527339497581124,
+        "peak_allocated_bytes": 2766090240,
+        "peak_reserved_bytes": 2862612480,
+        "loss": 0.7195270657539368,
+        "schedule": null
+      },
+      "warmup_and_calibration_elapsed_s": 1.1262312894687057,
+      "steady": {
+        "batches": 96,
+        "updates": 96,
+        "elapsed_s": 1.4418727345764637,
+        "peak_allocated_bytes": 2766090240,
+        "peak_reserved_bytes": 2862612480,
+        "loss": 0.6307204042871793,
+        "schedule": null
+      },
+      "val_ap": 0.9599457490566107
+    },
+    {
+      "k": 128,
+      "mode": "auto",
+      "async_pipeline": "auto",
+      "rep": 0,
+      "first_batch": 77550,
+      "warmup": {
+        "batches": 12,
+        "updates": 12,
+        "elapsed_s": 0.17904124781489372,
+        "peak_allocated_bytes": 2766090240,
+        "peak_reserved_bytes": 2906652672,
+        "loss": 1.1953205863634746,
+        "schedule": {
+          "selected_prefetch": false,
+          "decision_count": 0,
+          "switch_count": 0,
+          "sampled_batches": 4,
+          "sync_seconds_per_batch": null,
+          "prefetch_seconds_per_batch": null
+        }
+      },
+      "calibration": {
+        "batches": 64,
+        "updates": 64,
+        "elapsed_s": 0.8495444664731622,
+        "peak_allocated_bytes": 2766090240,
+        "peak_reserved_bytes": 2906652672,
+        "loss": 0.719527049921453,
+        "schedule": {
+          "selected_prefetch": false,
+          "decision_count": 1,
+          "switch_count": 0,
+          "sampled_batches": 32,
+          "sync_seconds_per_batch": 0.012727087014354765,
+          "prefetch_seconds_per_batch": 0.015148717793636024
+        }
+      },
+      "warmup_and_calibration_elapsed_s": 1.028585714288056,
+      "steady": {
+        "batches": 96,
+        "updates": 96,
+        "elapsed_s": 1.2477680994197726,
+        "peak_allocated_bytes": 2766090240,
+        "peak_reserved_bytes": 2906652672,
+        "loss": 0.6307204086333513,
+        "schedule": {
+          "selected_prefetch": false,
+          "decision_count": 1,
+          "switch_count": 0,
+          "sampled_batches": 32,
+          "sync_seconds_per_batch": 0.012727087014354765,
+          "prefetch_seconds_per_batch": 0.015148717793636024
+        }
+      },
+      "val_ap": 0.9599457490566107
+    },
+    {
+      "k": 256,
+      "mode": "eager",
+      "async_pipeline": false,
+      "rep": 0,
+      "first_batch": 77550,
+      "warmup": {
+        "batches": 12,
+        "updates": 12,
+        "elapsed_s": 0.26440763007849455,
+        "peak_allocated_bytes": 3568606720,
+        "peak_reserved_bytes": 3617587200,
+        "loss": 1.1232881247997284,
+        "schedule": null
+      },
+      "calibration": {
+        "batches": 64,
+        "updates": 64,
+        "elapsed_s": 1.308114556595683,
+        "peak_allocated_bytes": 3568606720,
+        "peak_reserved_bytes": 3617587200,
+        "loss": 0.7270301459357142,
+        "schedule": null
+      },
+      "warmup_and_calibration_elapsed_s": 1.5725221866741776,
+      "steady": {
+        "batches": 96,
+        "updates": 96,
+        "elapsed_s": 1.975429735146463,
+        "peak_allocated_bytes": 3568606720,
+        "peak_reserved_bytes": 3617587200,
+        "loss": 0.6344838235527277,
+        "schedule": null
+      },
+      "val_ap": 0.959026137186094
+    },
+    {
+      "k": 256,
+      "mode": "prefetch",
+      "async_pipeline": true,
+      "rep": 0,
+      "first_batch": 77550,
+      "warmup": {
+        "batches": 12,
+        "updates": 12,
+        "elapsed_s": 0.2688067043200135,
+        "peak_allocated_bytes": 3567836160,
+        "peak_reserved_bytes": 3722444800,
+        "loss": 1.1232881049315135,
+        "schedule": null
+      },
+      "calibration": {
+        "batches": 64,
+        "updates": 64,
+        "elapsed_s": 1.1755661880597472,
+        "peak_allocated_bytes": 3567836160,
+        "peak_reserved_bytes": 3722444800,
+        "loss": 0.7270301571115851,
+        "schedule": null
+      },
+      "warmup_and_calibration_elapsed_s": 1.4443728923797607,
+      "steady": {
+        "batches": 96,
+        "updates": 96,
+        "elapsed_s": 1.766863999888301,
+        "peak_allocated_bytes": 3567836160,
+        "peak_reserved_bytes": 3722444800,
+        "loss": 0.6344838428000609,
+        "schedule": null
+      },
+      "val_ap": 0.9590261280724939
+    },
+    {
+      "k": 256,
+      "mode": "auto",
+      "async_pipeline": "auto",
+      "rep": 0,
+      "first_batch": 77550,
+      "warmup": {
+        "batches": 12,
+        "updates": 12,
+        "elapsed_s": 0.2505558542907238,
+        "peak_allocated_bytes": 3568606720,
+        "peak_reserved_bytes": 3804233728,
+        "loss": 1.123288129766782,
+        "schedule": {
+          "selected_prefetch": false,
+          "decision_count": 0,
+          "switch_count": 0,
+          "sampled_batches": 4,
+          "sync_seconds_per_batch": null,
+          "prefetch_seconds_per_batch": null
+        }
+      },
+      "calibration": {
+        "batches": 64,
+        "updates": 64,
+        "elapsed_s": 1.2102206330746412,
+        "peak_allocated_bytes": 3568606720,
+        "peak_reserved_bytes": 3804233728,
+        "loss": 0.7270301654934883,
+        "schedule": {
+          "selected_prefetch": true,
+          "decision_count": 1,
+          "switch_count": 1,
+          "sampled_batches": 32,
+          "sync_seconds_per_batch": 0.020555102673824877,
+          "prefetch_seconds_per_batch": 0.018689073738642037
+        }
+      },
+      "warmup_and_calibration_elapsed_s": 1.460776487365365,
+      "steady": {
+        "batches": 96,
+        "updates": 96,
+        "elapsed_s": 1.776735351420939,
+        "peak_allocated_bytes": 3567836160,
+        "peak_reserved_bytes": 3804233728,
+        "loss": 0.6344838223109642,
+        "schedule": {
+          "selected_prefetch": true,
+          "decision_count": 1,
+          "switch_count": 1,
+          "sampled_batches": 32,
+          "sync_seconds_per_batch": 0.020555102673824877,
+          "prefetch_seconds_per_batch": 0.018689073738642037
+        }
+      },
+      "val_ap": 0.9590261206270609
+    },
+    {
+      "k": 256,
+      "mode": "auto",
+      "async_pipeline": "auto",
+      "rep": 1,
+      "first_batch": 77550,
+      "warmup": {
+        "batches": 12,
+        "updates": 12,
+        "elapsed_s": 0.24674426112324,
+        "peak_allocated_bytes": 3568606720,
+        "peak_reserved_bytes": 3804233728,
+        "loss": 1.1232881148656209,
+        "schedule": {
+          "selected_prefetch": false,
+          "decision_count": 0,
+          "switch_count": 0,
+          "sampled_batches": 4,
+          "sync_seconds_per_batch": null,
+          "prefetch_seconds_per_batch": null
+        }
+      },
+      "calibration": {
+        "batches": 64,
+        "updates": 64,
+        "elapsed_s": 1.2111337734386325,
+        "peak_allocated_bytes": 3568606720,
+        "peak_reserved_bytes": 3804233728,
+        "loss": 0.7270301589742303,
+        "schedule": {
+          "selected_prefetch": true,
+          "decision_count": 1,
+          "switch_count": 1,
+          "sampled_batches": 32,
+          "sync_seconds_per_batch": 0.02045540005201474,
+          "prefetch_seconds_per_batch": 0.018678037857171148
+        }
+      },
+      "warmup_and_calibration_elapsed_s": 1.4578780345618725,
+      "steady": {
+        "batches": 96,
+        "updates": 96,
+        "elapsed_s": 1.8370671700686216,
+        "peak_allocated_bytes": 3567836160,
+        "peak_reserved_bytes": 3804233728,
+        "loss": 0.634483807409803,
+        "schedule": {
+          "selected_prefetch": true,
+          "decision_count": 1,
+          "switch_count": 1,
+          "sampled_batches": 32,
+          "sync_seconds_per_batch": 0.02045540005201474,
+          "prefetch_seconds_per_batch": 0.018678037857171148
+        }
+      },
+      "val_ap": 0.959026137186094
+    },
+    {
+      "k": 256,
+      "mode": "prefetch",
+      "async_pipeline": true,
+      "rep": 1,
+      "first_batch": 77550,
+      "warmup": {
+        "batches": 12,
+        "updates": 12,
+        "elapsed_s": 0.2343270257115364,
+        "peak_allocated_bytes": 3567836160,
+        "peak_reserved_bytes": 3722444800,
+        "loss": 1.1232881198326747,
+        "schedule": null
+      },
+      "calibration": {
+        "batches": 64,
+        "updates": 64,
+        "elapsed_s": 1.171752299182117,
+        "peak_allocated_bytes": 3567836160,
+        "peak_reserved_bytes": 3722444800,
+        "loss": 0.7270301636308432,
+        "schedule": null
+      },
+      "warmup_and_calibration_elapsed_s": 1.4060793248936534,
+      "steady": {
+        "batches": 96,
+        "updates": 96,
+        "elapsed_s": 1.7573012802749872,
+        "peak_allocated_bytes": 3567836160,
+        "peak_reserved_bytes": 3722444800,
+        "loss": 0.6344838372121254,
+        "schedule": null
+      },
+      "val_ap": 0.9590261206270609
+    },
+    {
+      "k": 256,
+      "mode": "eager",
+      "async_pipeline": false,
+      "rep": 1,
+      "first_batch": 77550,
+      "warmup": {
+        "batches": 12,
+        "updates": 12,
+        "elapsed_s": 0.24763454403728247,
+        "peak_allocated_bytes": 3568606720,
+        "peak_reserved_bytes": 3617587200,
+        "loss": 1.1232881198326747,
+        "schedule": null
+      },
+      "calibration": {
+        "batches": 64,
+        "updates": 64,
+        "elapsed_s": 1.3184182811528444,
+        "peak_allocated_bytes": 3568606720,
+        "peak_reserved_bytes": 3617587200,
+        "loss": 0.727030148729682,
+        "schedule": null
+      },
+      "warmup_and_calibration_elapsed_s": 1.566052825190127,
+      "steady": {
+        "batches": 96,
+        "updates": 96,
+        "elapsed_s": 1.9916829746216536,
+        "peak_allocated_bytes": 3568606720,
+        "peak_reserved_bytes": 3617587200,
+        "loss": 0.6344838241736094,
+        "schedule": null
+      },
+      "val_ap": 0.9590261206270609
+    },
+    {
+      "k": 128,
+      "mode": "auto",
+      "async_pipeline": "auto",
+      "rep": 1,
+      "first_batch": 77550,
+      "warmup": {
+        "batches": 12,
+        "updates": 12,
+        "elapsed_s": 0.17371082305908203,
+        "peak_allocated_bytes": 2766090240,
+        "peak_reserved_bytes": 2906652672,
+        "loss": 1.1953206012646358,
+        "schedule": {
+          "selected_prefetch": false,
+          "decision_count": 0,
+          "switch_count": 0,
+          "sampled_batches": 4,
+          "sync_seconds_per_batch": null,
+          "prefetch_seconds_per_batch": null
+        }
+      },
+      "calibration": {
+        "batches": 64,
+        "updates": 64,
+        "elapsed_s": 0.8210011040791869,
+        "peak_allocated_bytes": 2766090240,
+        "peak_reserved_bytes": 2906652672,
+        "loss": 0.7195270583033562,
+        "schedule": {
+          "selected_prefetch": false,
+          "decision_count": 1,
+          "switch_count": 0,
+          "sampled_batches": 32,
+          "sync_seconds_per_batch": 0.012665093876421452,
+          "prefetch_seconds_per_batch": 0.013942097721155733
+        }
+      },
+      "warmup_and_calibration_elapsed_s": 0.994711927138269,
+      "steady": {
+        "batches": 96,
+        "updates": 96,
+        "elapsed_s": 1.2619157964363694,
+        "peak_allocated_bytes": 2766090240,
+        "peak_reserved_bytes": 2906652672,
+        "loss": 0.630720400561889,
+        "schedule": {
+          "selected_prefetch": false,
+          "decision_count": 1,
+          "switch_count": 0,
+          "sampled_batches": 32,
+          "sync_seconds_per_batch": 0.012665093876421452,
+          "prefetch_seconds_per_batch": 0.013942097721155733
+        }
+      },
+      "val_ap": 0.9599457490566107
+    },
+    {
+      "k": 128,
+      "mode": "prefetch",
+      "async_pipeline": true,
+      "rep": 1,
+      "first_batch": 77550,
+      "warmup": {
+        "batches": 12,
+        "updates": 12,
+        "elapsed_s": 0.1854146672412753,
+        "peak_allocated_bytes": 2766090240,
+        "peak_reserved_bytes": 2862612480,
+        "loss": 1.1953206062316895,
+        "schedule": null
+      },
+      "calibration": {
+        "batches": 64,
+        "updates": 64,
+        "elapsed_s": 0.9847753513604403,
+        "peak_allocated_bytes": 2766090240,
+        "peak_reserved_bytes": 2862612480,
+        "loss": 0.7195270583033562,
+        "schedule": null
+      },
+      "warmup_and_calibration_elapsed_s": 1.1701900186017156,
+      "steady": {
+        "batches": 96,
+        "updates": 96,
+        "elapsed_s": 1.4083501659333706,
+        "peak_allocated_bytes": 2766090240,
+        "peak_reserved_bytes": 2862612480,
+        "loss": 0.6307203937321901,
+        "schedule": null
+      },
+      "val_ap": 0.9599457490566107
+    },
+    {
+      "k": 128,
+      "mode": "eager",
+      "async_pipeline": false,
+      "rep": 1,
+      "first_batch": 77550,
+      "warmup": {
+        "batches": 12,
+        "updates": 12,
+        "elapsed_s": 0.15575544256716967,
+        "peak_allocated_bytes": 2766090240,
+        "peak_reserved_bytes": 2797600768,
+        "loss": 1.195320596297582,
+        "schedule": null
+      },
+      "calibration": {
+        "batches": 64,
+        "updates": 64,
+        "elapsed_s": 0.7827233001589775,
+        "peak_allocated_bytes": 2766090240,
+        "peak_reserved_bytes": 2797600768,
+        "loss": 0.719527056440711,
+        "schedule": null
+      },
+      "warmup_and_calibration_elapsed_s": 0.9384787427261472,
+      "steady": {
+        "batches": 96,
+        "updates": 96,
+        "elapsed_s": 1.2444989485666156,
+        "peak_allocated_bytes": 2766090240,
+        "peak_reserved_bytes": 2797600768,
+        "loss": 0.6307204011827707,
+        "schedule": null
+      },
+      "val_ap": 0.9599457490566107
+    },
+    {
+      "k": 256,
+      "mode": "eager",
+      "async_pipeline": false,
+      "rep": 2,
+      "first_batch": 77550,
+      "warmup": {
+        "batches": 12,
+        "updates": 12,
+        "elapsed_s": 0.2478083334863186,
+        "peak_allocated_bytes": 3568606720,
+        "peak_reserved_bytes": 3617587200,
+        "loss": 1.1232881247997284,
+        "schedule": null
+      },
+      "calibration": {
+        "batches": 64,
+        "updates": 64,
+        "elapsed_s": 1.3234729999676347,
+        "peak_allocated_bytes": 3568606720,
+        "peak_reserved_bytes": 3617587200,
+        "loss": 0.7270301654934883,
+        "schedule": null
+      },
+      "warmup_and_calibration_elapsed_s": 1.5712813334539533,
+      "steady": {
+        "batches": 96,
+        "updates": 96,
+        "elapsed_s": 1.9942996660247445,
+        "peak_allocated_bytes": 3568606720,
+        "peak_reserved_bytes": 3617587200,
+        "loss": 0.6344838353494803,
+        "schedule": null
+      },
+      "val_ap": 0.9590261393418771
+    },
+    {
+      "k": 256,
+      "mode": "prefetch",
+      "async_pipeline": true,
+      "rep": 2,
+      "first_batch": 77550,
+      "warmup": {
+        "batches": 12,
+        "updates": 12,
+        "elapsed_s": 0.2283832300454378,
+        "peak_allocated_bytes": 3567836160,
+        "peak_reserved_bytes": 3722444800,
+        "loss": 1.1232881148656209,
+        "schedule": null
+      },
+      "calibration": {
+        "batches": 64,
+        "updates": 64,
+        "elapsed_s": 1.1833544056862593,
+        "peak_allocated_bytes": 3567836160,
+        "peak_reserved_bytes": 3722444800,
+        "loss": 0.7270301571115851,
+        "schedule": null
+      },
+      "warmup_and_calibration_elapsed_s": 1.411737635731697,
+      "steady": {
+        "batches": 96,
+        "updates": 96,
+        "elapsed_s": 1.7880530152469873,
+        "peak_allocated_bytes": 3567836160,
+        "peak_reserved_bytes": 3722444800,
+        "loss": 0.6344838055471579,
+        "schedule": null
+      },
+      "val_ap": 0.959026138857443
+    },
+    {
+      "k": 256,
+      "mode": "auto",
+      "async_pipeline": "auto",
+      "rep": 2,
+      "first_batch": 77550,
+      "warmup": {
+        "batches": 12,
+        "updates": 12,
+        "elapsed_s": 0.24634275399148464,
+        "peak_allocated_bytes": 3568606720,
+        "peak_reserved_bytes": 3804233728,
+        "loss": 1.1232881098985672,
+        "schedule": {
+          "selected_prefetch": false,
+          "decision_count": 0,
+          "switch_count": 0,
+          "sampled_batches": 4,
+          "sync_seconds_per_batch": null,
+          "prefetch_seconds_per_batch": null
+        }
+      },
+      "calibration": {
+        "batches": 64,
+        "updates": 64,
+        "elapsed_s": 1.2207261202856898,
+        "peak_allocated_bytes": 3568606720,
+        "peak_reserved_bytes": 3804233728,
+        "loss": 0.7270301608368754,
+        "schedule": {
+          "selected_prefetch": true,
+          "decision_count": 1,
+          "switch_count": 1,
+          "sampled_batches": 32,
+          "sync_seconds_per_batch": 0.0206540294457227,
+          "prefetch_seconds_per_batch": 0.01880595285911113
+        }
+      },
+      "warmup_and_calibration_elapsed_s": 1.4670688742771745,
+      "steady": {
+        "batches": 96,
+        "updates": 96,
+        "elapsed_s": 1.7621864061802626,
+        "peak_allocated_bytes": 3567836160,
+        "peak_reserved_bytes": 3804233728,
+        "loss": 0.634483827278018,
+        "schedule": {
+          "selected_prefetch": true,
+          "decision_count": 1,
+          "switch_count": 1,
+          "sampled_batches": 32,
+          "sync_seconds_per_batch": 0.0206540294457227,
+          "prefetch_seconds_per_batch": 0.01880595285911113
+        }
+      },
+      "val_ap": 0.9590261423002777
+    },
+    {
+      "k": 128,
+      "mode": "eager",
+      "async_pipeline": false,
+      "rep": 2,
+      "first_batch": 77550,
+      "warmup": {
+        "batches": 12,
+        "updates": 12,
+        "elapsed_s": 0.14870517887175083,
+        "peak_allocated_bytes": 2766090240,
+        "peak_reserved_bytes": 2797600768,
+        "loss": 1.195320596297582,
+        "schedule": null
+      },
+      "calibration": {
+        "batches": 64,
+        "updates": 64,
+        "elapsed_s": 0.751088872551918,
+        "peak_allocated_bytes": 2766090240,
+        "peak_reserved_bytes": 2797600768,
+        "loss": 0.7195270620286465,
+        "schedule": null
+      },
+      "warmup_and_calibration_elapsed_s": 0.8997940514236689,
+      "steady": {
+        "batches": 96,
+        "updates": 96,
+        "elapsed_s": 1.1434847125783563,
+        "peak_allocated_bytes": 2766090240,
+        "peak_reserved_bytes": 2797600768,
+        "loss": 0.6307204011827707,
+        "schedule": null
+      },
+      "val_ap": 0.9599457490566107
+    },
+    {
+      "k": 128,
+      "mode": "prefetch",
+      "async_pipeline": true,
+      "rep": 2,
+      "first_batch": 77550,
+      "warmup": {
+        "batches": 12,
+        "updates": 12,
+        "elapsed_s": 0.19078446365892887,
+        "peak_allocated_bytes": 2766090240,
+        "peak_reserved_bytes": 2862612480,
+        "loss": 1.1953206062316895,
+        "schedule": null
+      },
+      "calibration": {
+        "batches": 64,
+        "updates": 64,
+        "elapsed_s": 0.9969044672325253,
+        "peak_allocated_bytes": 2766090240,
+        "peak_reserved_bytes": 2862612480,
+        "loss": 0.7195270648226142,
+        "schedule": null
+      },
+      "warmup_and_calibration_elapsed_s": 1.1876889308914542,
+      "steady": {
+        "batches": 96,
+        "updates": 96,
+        "elapsed_s": 1.4665326289832592,
+        "peak_allocated_bytes": 2766090240,
+        "peak_reserved_bytes": 2862612480,
+        "loss": 0.6307204061498245,
+        "schedule": null
+      },
+      "val_ap": 0.9599457490566107
+    },
+    {
+      "k": 128,
+      "mode": "auto",
+      "async_pipeline": "auto",
+      "rep": 2,
+      "first_batch": 77550,
+      "warmup": {
+        "batches": 12,
+        "updates": 12,
+        "elapsed_s": 0.1739806281402707,
+        "peak_allocated_bytes": 2766090240,
+        "peak_reserved_bytes": 2906652672,
+        "loss": 1.1953205863634746,
+        "schedule": {
+          "selected_prefetch": false,
+          "decision_count": 0,
+          "switch_count": 0,
+          "sampled_batches": 4,
+          "sync_seconds_per_batch": null,
+          "prefetch_seconds_per_batch": null
+        }
+      },
+      "calibration": {
+        "batches": 64,
+        "updates": 64,
+        "elapsed_s": 0.8604424921795726,
+        "peak_allocated_bytes": 2766090240,
+        "peak_reserved_bytes": 2906652672,
+        "loss": 0.7195270545780659,
+        "schedule": {
+          "selected_prefetch": false,
+          "decision_count": 1,
+          "switch_count": 0,
+          "sampled_batches": 32,
+          "sync_seconds_per_batch": 0.012477077834773809,
+          "prefetch_seconds_per_batch": 0.015350479050539434
+        }
+      },
+      "warmup_and_calibration_elapsed_s": 1.0344231203198433,
+      "steady": {
+        "batches": 96,
+        "updates": 96,
+        "elapsed_s": 1.1900644749403,
+        "peak_allocated_bytes": 2766090240,
+        "peak_reserved_bytes": 2906652672,
+        "loss": 0.6307204086333513,
+        "schedule": {
+          "selected_prefetch": false,
+          "decision_count": 1,
+          "switch_count": 0,
+          "sampled_batches": 32,
+          "sync_seconds_per_batch": 0.012477077834773809,
+          "prefetch_seconds_per_batch": 0.015350479050539434
+        }
+      },
+      "val_ap": 0.9599457490566107
+    },
+    {
+      "k": 128,
+      "mode": "auto",
+      "async_pipeline": "auto",
+      "rep": 3,
+      "first_batch": 77550,
+      "warmup": {
+        "batches": 12,
+        "updates": 12,
+        "elapsed_s": 0.17355392035096884,
+        "peak_allocated_bytes": 2766090240,
+        "peak_reserved_bytes": 2906652672,
+        "loss": 1.1953206012646358,
+        "schedule": {
+          "selected_prefetch": false,
+          "decision_count": 0,
+          "switch_count": 0,
+          "sampled_batches": 4,
+          "sync_seconds_per_batch": null,
+          "prefetch_seconds_per_batch": null
+        }
+      },
+      "calibration": {
+        "batches": 64,
+        "updates": 64,
+        "elapsed_s": 0.8573496770113707,
+        "peak_allocated_bytes": 2766090240,
+        "peak_reserved_bytes": 2906652672,
+        "loss": 0.7195270620286465,
+        "schedule": {
+          "selected_prefetch": false,
+          "decision_count": 1,
+          "switch_count": 0,
+          "sampled_batches": 32,
+          "sync_seconds_per_batch": 0.013251314754597843,
+          "prefetch_seconds_per_batch": 0.015634521550964564
+        }
+      },
+      "warmup_and_calibration_elapsed_s": 1.0309035973623395,
+      "steady": {
+        "batches": 96,
+        "updates": 96,
+        "elapsed_s": 1.2178399730473757,
+        "peak_allocated_bytes": 2766090240,
+        "peak_reserved_bytes": 2906652672,
+        "loss": 0.6307203943530718,
+        "schedule": {
+          "selected_prefetch": false,
+          "decision_count": 1,
+          "switch_count": 0,
+          "sampled_batches": 32,
+          "sync_seconds_per_batch": 0.013251314754597843,
+          "prefetch_seconds_per_batch": 0.015634521550964564
+        }
+      },
+      "val_ap": 0.9599457490566107
+    },
+    {
+      "k": 128,
+      "mode": "prefetch",
+      "async_pipeline": true,
+      "rep": 3,
+      "first_batch": 77550,
+      "warmup": {
+        "batches": 12,
+        "updates": 12,
+        "elapsed_s": 0.1891732793301344,
+        "peak_allocated_bytes": 2766090240,
+        "peak_reserved_bytes": 2862612480,
+        "loss": 1.195320611198743,
+        "schedule": null
+      },
+      "calibration": {
+        "batches": 64,
+        "updates": 64,
+        "elapsed_s": 0.9439211850985885,
+        "peak_allocated_bytes": 2766090240,
+        "peak_reserved_bytes": 2862612480,
+        "loss": 0.7195270666852593,
+        "schedule": null
+      },
+      "warmup_and_calibration_elapsed_s": 1.1330944644287229,
+      "steady": {
+        "batches": 96,
+        "updates": 96,
+        "elapsed_s": 1.1913969404995441,
+        "peak_allocated_bytes": 2766090240,
+        "peak_reserved_bytes": 2862612480,
+        "loss": 0.6307204167048136,
+        "schedule": null
+      },
+      "val_ap": 0.959945736498845
+    },
+    {
+      "k": 128,
+      "mode": "eager",
+      "async_pipeline": false,
+      "rep": 3,
+      "first_batch": 77550,
+      "warmup": {
+        "batches": 12,
+        "updates": 12,
+        "elapsed_s": 0.1578054716810584,
+        "peak_allocated_bytes": 2766090240,
+        "peak_reserved_bytes": 2797600768,
+        "loss": 1.1953205913305283,
+        "schedule": null
+      },
+      "calibration": {
+        "batches": 64,
+        "updates": 64,
+        "elapsed_s": 0.8102295091375709,
+        "peak_allocated_bytes": 2766090240,
+        "peak_reserved_bytes": 2797600768,
+        "loss": 0.7195270461961627,
+        "schedule": null
+      },
+      "warmup_and_calibration_elapsed_s": 0.9680349808186293,
+      "steady": {
+        "batches": 96,
+        "updates": 96,
+        "elapsed_s": 1.1741364626213908,
+        "peak_allocated_bytes": 2766090240,
+        "peak_reserved_bytes": 2797600768,
+        "loss": 0.6307203943530718,
+        "schedule": null
+      },
+      "val_ap": 0.9599457490566107
+    },
+    {
+      "k": 256,
+      "mode": "auto",
+      "async_pipeline": "auto",
+      "rep": 3,
+      "first_batch": 77550,
+      "warmup": {
+        "batches": 12,
+        "updates": 12,
+        "elapsed_s": 0.25465342681854963,
+        "peak_allocated_bytes": 3568606720,
+        "peak_reserved_bytes": 3804233728,
+        "loss": 1.1232881148656209,
+        "schedule": {
+          "selected_prefetch": false,
+          "decision_count": 0,
+          "switch_count": 0,
+          "sampled_batches": 4,
+          "sync_seconds_per_batch": null,
+          "prefetch_seconds_per_batch": null
+        }
+      },
+      "calibration": {
+        "batches": 64,
+        "updates": 64,
+        "elapsed_s": 1.2103831712156534,
+        "peak_allocated_bytes": 3568606720,
+        "peak_reserved_bytes": 3804233728,
+        "loss": 0.7270301561802626,
+        "schedule": {
+          "selected_prefetch": true,
+          "decision_count": 1,
+          "switch_count": 1,
+          "sampled_batches": 32,
+          "sync_seconds_per_batch": 0.020821488462388515,
+          "prefetch_seconds_per_batch": 0.018702644505538046
+        }
+      },
+      "warmup_and_calibration_elapsed_s": 1.465036598034203,
+      "steady": {
+        "batches": 96,
+        "updates": 96,
+        "elapsed_s": 1.8014943497255445,
+        "peak_allocated_bytes": 3567836160,
+        "peak_reserved_bytes": 3804233728,
+        "loss": 0.6344838185856739,
+        "schedule": {
+          "selected_prefetch": true,
+          "decision_count": 1,
+          "switch_count": 1,
+          "sampled_batches": 32,
+          "sync_seconds_per_batch": 0.020821488462388515,
+          "prefetch_seconds_per_batch": 0.018702644505538046
+        }
+      },
+      "val_ap": 0.9590261206270609
+    },
+    {
+      "k": 256,
+      "mode": "prefetch",
+      "async_pipeline": true,
+      "rep": 3,
+      "first_batch": 77550,
+      "warmup": {
+        "batches": 12,
+        "updates": 12,
+        "elapsed_s": 0.23632177896797657,
+        "peak_allocated_bytes": 3567836160,
+        "peak_reserved_bytes": 3722444800,
+        "loss": 1.1232881098985672,
+        "schedule": null
+      },
+      "calibration": {
+        "batches": 64,
+        "updates": 64,
+        "elapsed_s": 1.1732828803360462,
+        "peak_allocated_bytes": 3567836160,
+        "peak_reserved_bytes": 3722444800,
+        "loss": 0.7270301580429077,
+        "schedule": null
+      },
+      "warmup_and_calibration_elapsed_s": 1.4096046593040228,
+      "steady": {
+        "batches": 96,
+        "updates": 96,
+        "elapsed_s": 1.8435092261061072,
+        "peak_allocated_bytes": 3567836160,
+        "peak_reserved_bytes": 3722444800,
+        "loss": 0.634483814239502,
+        "schedule": null
+      },
+      "val_ap": 0.9590261206270609
+    },
+    {
+      "k": 256,
+      "mode": "eager",
+      "async_pipeline": false,
+      "rep": 3,
+      "first_batch": 77550,
+      "warmup": {
+        "batches": 12,
+        "updates": 12,
+        "elapsed_s": 0.25364775210618973,
+        "peak_allocated_bytes": 3568606720,
+        "peak_reserved_bytes": 3617587200,
+        "loss": 1.1232881247997284,
+        "schedule": null
+      },
+      "calibration": {
+        "batches": 64,
+        "updates": 64,
+        "elapsed_s": 1.3149298345670104,
+        "peak_allocated_bytes": 3568606720,
+        "peak_reserved_bytes": 3617587200,
+        "loss": 0.7270301720127463,
+        "schedule": null
+      },
+      "warmup_and_calibration_elapsed_s": 1.5685775866732001,
+      "steady": {
+        "batches": 96,
+        "updates": 96,
+        "elapsed_s": 1.9831982189789414,
+        "peak_allocated_bytes": 3568606720,
+        "peak_reserved_bytes": 3617587200,
+        "loss": 0.6344838123768568,
+        "schedule": null
+      },
+      "val_ap": 0.9590261093576777
+    }
+  ],
+  "trace_steps": 16,
+  "profiles": [
+    {
+      "window": "steady_128_eager",
+      "steps": 16,
+      "wall_ms": 324.566447,
+      "model_kernel_pct": 43.44640405790312,
+      "all_kernel_pct": 44.28787027391035,
+      "device_active_pct": 46.37800006480645,
+      "h2d_ms": 6.444171,
+      "h2d_overlapping_model_ms": 0.0,
+      "host_preparation_ms": 48.122123,
+      "host_preparation_overlapping_model_ms": 0.0
+    },
+    {
+      "window": "steady_128_prefetch",
+      "steps": 16,
+      "wall_ms": 285.716842,
+      "model_kernel_pct": 49.32925200118235,
+      "all_kernel_pct": 50.288325670350225,
+      "device_active_pct": 52.6913817702073,
+      "h2d_ms": 6.519048,
+      "h2d_overlapping_model_ms": 0.0,
+      "host_preparation_ms": 44.268711,
+      "host_preparation_overlapping_model_ms": 0.0
+    },
+    {
+      "window": "steady_128_auto",
+      "steps": 16,
+      "wall_ms": 314.137431,
+      "model_kernel_pct": 44.9097197843959,
+      "all_kernel_pct": 45.77833324166963,
+      "device_active_pct": 47.94606631897999,
+      "h2d_ms": 6.451662,
+      "h2d_overlapping_model_ms": 0.0,
+      "host_preparation_ms": 48.408699,
+      "host_preparation_overlapping_model_ms": 0.0
+    },
+    {
+      "window": "steady_256_eager",
+      "steps": 16,
+      "wall_ms": 378.478592,
+      "model_kernel_pct": 73.9621724760591,
+      "all_kernel_pct": 75.0775124422361,
+      "device_active_pct": 78.22142341937268,
+      "h2d_ms": 11.396175,
+      "h2d_overlapping_model_ms": 0.0,
+      "host_preparation_ms": 64.817215,
+      "host_preparation_overlapping_model_ms": 0.0
+    },
+    {
+      "window": "steady_256_prefetch",
+      "steps": 16,
+      "wall_ms": 341.009195,
+      "model_kernel_pct": 82.37317823644022,
+      "all_kernel_pct": 83.24364743302597,
+      "device_active_pct": 86.35258119652757,
+      "h2d_ms": 11.533293,
+      "h2d_overlapping_model_ms": 1.102455,
+      "host_preparation_ms": 69.937972,
+      "host_preparation_overlapping_model_ms": 35.919618
+    },
+    {
+      "window": "steady_256_auto",
+      "steps": 16,
+      "wall_ms": 341.432678,
+      "model_kernel_pct": 82.39679565762009,
+      "all_kernel_pct": 83.26786928110027,
+      "device_active_pct": 86.69922918157236,
+      "h2d_ms": 11.493962,
+      "h2d_overlapping_model_ms": 0.050241,
+      "host_preparation_ms": 72.16137,
+      "host_preparation_overlapping_model_ms": 34.859344
+    }
+  ],
+  "batch_size_change_k256": {
+    "first_event": 15510000,
+    "batch_50": {
+      "batches": 72,
+      "updates": 72,
+      "elapsed_s": 3.081702709197998,
+      "peak_allocated_bytes": 2347971584,
+      "peak_reserved_bytes": 2468347904,
+      "loss": 0.812783856358793,
+      "schedule": {
+        "selected_prefetch": false,
+        "decision_count": 1,
+        "switch_count": 0,
+        "sampled_batches": 32,
+        "sync_seconds_per_batch": 0.011811959731858224,
+        "prefetch_seconds_per_batch": 0.01384150848025456
+      }
+    },
+    "batch_200": {
+      "batches": 96,
+      "updates": 96,
+      "elapsed_s": 2.022932139225304,
+      "peak_allocated_bytes": 3567656448,
+      "peak_reserved_bytes": 4043309056,
+      "loss": 0.6489748731255531,
+      "schedule": {
+        "selected_prefetch": true,
+        "decision_count": 2,
+        "switch_count": 1,
+        "sampled_batches": 64,
+        "sync_seconds_per_batch": 0.020698053122032434,
+        "prefetch_seconds_per_batch": 0.018814786279108375
+      }
+    }
+  }
+}

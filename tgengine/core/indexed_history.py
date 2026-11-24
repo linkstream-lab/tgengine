@@ -27,6 +27,10 @@ class EventBatches(Sequence):
     def __len__(self):
         return len(self.indices)
 
+    def batch_length(self, index):
+        first = self.start + self.indices[index] * self.size
+        return min(self.size, self.end - first)
+
     def __getitem__(self, index):
         if isinstance(index, slice):
             return EventBatches(self.table, self.start, self.end, self.size, self.width,

@@ -16,7 +16,7 @@ class TrainConfig:
     patience: int = 5
     device: str = "cuda"
     seed: int = 42
-    async_pipeline: bool = False
+    async_pipeline: bool | Literal["auto"] = "auto"
     checkpoint_dir: Optional[str] = None
     use_amp: bool | None = None
     grad_clip: float = 1.0
@@ -53,6 +53,8 @@ class TrainConfig:
     amp_dtype: Literal["bf16", "fp16"] | None = field(default=None, kw_only=True)
 
     def __post_init__(self):
+        if type(self.async_pipeline) is not bool and self.async_pipeline != "auto":
+            raise ValueError("training.async_pipeline must be true, false or 'auto'")
         if self.amp_dtype not in (None, "bf16", "fp16"):
             raise ValueError("training.amp_dtype must be 'bf16' or 'fp16'")
         if self.use_amp is not None and type(self.use_amp) is not bool:

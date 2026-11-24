@@ -6,6 +6,8 @@ Verifies:
   - Works end-to-end in a training loop
 """
 
+import threading
+
 import torch
 import pytest
 
@@ -61,6 +63,7 @@ def test_async_produces_valid_batch():
     pipe = AsyncDataPipeline(model.gather_spec, g, neg_strat)
     pipe.start_prefetch(batches[0])
     rb, prepared = pipe.get()
+    pipe.finish_prefetch()
 
     assert prepared.src.shape == (8,)
     assert prepared.src_neighbors.neighbor_ids.shape == (8, K)
@@ -113,6 +116,7 @@ def test_async_matches_sync_output():
     async_pipe = AsyncDataPipeline(model.gather_spec, g_async, _ConstNeg(neg_q))
     async_pipe.start_prefetch(rb)
     rb_async, prepared_async = async_pipe.get()
+    async_pipe.finish_prefetch()
 
     # Both graphs are identical → same src/dst query → same neighbor IDs
     assert torch.equal(prepared_sync.src_neighbors.neighbor_ids,
@@ -146,6 +150,7 @@ def test_async_training_loop():
         if i + 1 < len(batches):
             pipe.start_prefetch(batches[i + 1])
 
+    pipe.finish_prefetch()
     assert all(torch.isfinite(torch.tensor(losses))), f"Non-finite losses: {losses}"
     assert len(losses) == 5
 
@@ -186,9 +191,77 @@ def test_async_ordering_constraint():
     # Now prefetch b1 — should see the advanced graph
     pipe.start_prefetch(b1)
     rb1, prepared1 = pipe.get()
+    pipe.finish_prefetch()
 
     # Node 1's neighbors at time=2 should include node 2 (from advance)
     src1_nbrs = prepared1.src_neighbors.neighbor_ids[0]  # (K,)
     assert 2 in src1_nbrs, (
         f"Node 1's neighbors should contain node 2 after advance, got: {src1_nbrs}"
     )
+
+
+@pytest.fixture
+def prefetch_pipe():
+    graph = _make_graph()
+    model = DyGFormer(d_model=32, d_edge=D_EDGE, d_time=8, d_channel=16, K=K, n_layers=1)
+    pipe = AsyncDataPipeline(model.gather_spec, graph, RandomNegative(NUM_NODES))
+    yield pipe
+    pipe.finish_prefetch()
+
+
+def test_prefetch_reuses_one_worker_until_finish(prefetch_pipe):
+    pipe = prefetch_pipe
+    batches = _make_batches(2)
+    threads = []
+
+    class BatchSource:
+        def __getitem__(self, index):
+            threads.append(threading.current_thread())
+            return batches[index]
+
+    source = BatchSource()
+    pipe.start_batch_prefetch(source, 0, wait_for_main=True)
+    with pytest.raises(RuntimeError, match="pending batch"):
+        pipe.start_batch_prefetch(source, 1, wait_for_main=False)
+    assert pipe.get()[0].src is batches[0].src
+    pipe.start_batch_prefetch(source, 1, wait_for_main=False)
+    assert pipe.get()[0].src is batches[1].src
+    assert threads[0] is threads[1]
+    assert threads[0] is not threading.current_thread()
+
+    pipe.finish_prefetch()
+    assert not threads[0].is_alive()
+    pipe.finish_prefetch()
+    pipe.start_batch_prefetch(source, 0, wait_for_main=True)
+    assert pipe.get()[0].src is batches[0].src
+    assert threads[2] is not threads[0]
+
+
+def test_prefetch_worker_failure_and_pending_cleanup(prefetch_pipe):
+    pipe = prefetch_pipe
+    batch = _make_batches(1)[0]
+    threads = []
+    failure = ValueError("batch load failed")
+
+    class FailingBatches:
+        def __getitem__(self, index):
+            threads.append(threading.current_thread())
+            raise failure
+
+    pipe.start_batch_prefetch(FailingBatches(), 0, wait_for_main=True)
+    with pytest.raises(ValueError, match="batch load failed") as exc_info:
+        pipe.get()
+    assert exc_info.value is failure
+    pipe.start_prefetch(batch)
+    assert pipe.get()[0].src is batch.src
+
+    pipe.start_batch_prefetch(FailingBatches(), 0, wait_for_main=True)
+    pipe.finish_prefetch()
+    assert len(threads) == 2
+    assert threads[0] is threads[1]
+    assert not threads[1].is_alive()
+    with pytest.raises(RuntimeError, match="Start a prefetch"):
+        pipe.get()
+
+    pipe.start_prefetch(batch)
+    assert pipe.get()[0].src is batch.src

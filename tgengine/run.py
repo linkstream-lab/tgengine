@@ -243,10 +243,6 @@ def train_from_config(cfg: dict) -> dict[str, float]:
                 pool = neg_strategy.valid_dst_nodes if neg_name == "random" else None
                 host_transfer = auto_host_transfer(graph, batches[0], model.gather_spec.neighbors, pool)
                 graph.host_feature_transfer = eval_graph.host_feature_transfer = host_transfer
-            if "async_pipeline" not in train_cfg:
-                # On short Mamba steps worker dispatch costs more than the overlap.
-                short_mamba = name == "dygmamba" and batch_size * k <= 200 * 128
-                config.async_pipeline = on_host and not short_mamba
             if "replay_batches" not in train_cfg:
                 config.replay_batches = not on_host and model.supports_batch_replay and neg_name == "random"
             if "skip_empty_histories" not in train_cfg:

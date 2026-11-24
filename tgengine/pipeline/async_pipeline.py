@@ -1,30 +1,9 @@
-"""Asynchronous DataPipeline using a secondary CUDA stream.
-
-While the model is computing forward+backward on batch i, a background thread
-prefetches batch i+1 on a separate CUDA stream.
-
-Stream synchronization protocol:
-  1. After graph.advance(i): prefetch_stream.wait_stream(main_stream)
-     → ensures prefetch sees graph state AFTER advance(i)
-  2. After prefetch completes: main_stream.wait_stream(prefetch_stream)
-     → ensures forward(i+1) sees fully-prepared data tensors
-
-Thread safety:
-  - graph.recent() runs only in the prefetch thread
-  - graph.advance() runs only in the main thread
-  - get() joins the thread before advance(i+1) is called
-  → no concurrent reads/writes to the ring buffer
-
-Expected gain (DyGFormer B=200): sampling is ~4% of wall time, so max speedup
-is ~1.04x end-to-end. Larger gains for models with heavy co-occurrence or
-larger ring buffers relative to forward time.
-"""
+"""One-batch prefetch on a secondary CUDA stream."""
 
 from __future__ import annotations
 
-import threading
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import is_dataclass, replace
-from typing import Optional
 
 import torch
 
@@ -44,29 +23,10 @@ def _record_stream(batch, stream):
 
 
 class AsyncDataPipeline:
-    """Double-buffered pipeline that prefetches batch i+1 on a secondary CUDA stream.
+    """Prepare one batch at a time on a worker reused until finish_prefetch().
 
-    Usage pattern (in training loop):
-        pipe = AsyncDataPipeline(spec, graph, neg_strat)
-
-        pipe.start_prefetch(batches[0])          # prime: first batch
-        for i, raw in enumerate(batches[:-1]):
-            rb, prepared = pipe.get()            # wait for current prefetch
-
-            opt.zero_grad()
-            out = model(prepared)
-            out.loss.backward()
-            opt.step()
-            graph.advance(rb.src, rb.dst, rb.time, rb.edge_feat)  # BEFORE next prefetch
-            model.evolve(...)
-
-            pipe.start_prefetch(batches[i + 1])  # start AFTER advance
-
-        rb, prepared = pipe.get()                # last batch
-        # process last batch...
-
-    IMPORTANT: always call start_prefetch() AFTER graph.advance() for the
-    current batch so the prefetch sees the updated graph state.
+    Consume each batch with get() before advancing mutable graph state or
+    submitting another batch. Call finish_prefetch() when leaving the loop.
     """
 
     def __init__(
@@ -77,11 +37,9 @@ class AsyncDataPipeline:
     ):
         self._pipeline = DataPipeline(spec, graph)
         self._neg_strat = neg_strat
-        self._graph = graph
         self._prefetch_stream = torch.cuda.Stream(device=graph.device if graph.device.type == "cuda" else None)
-        self._thread: Optional[threading.Thread] = None
-        self._result: Optional[tuple[RawBatch, PreparedBatch]] = None
-        self._exc: Optional[BaseException] = None
+        self._worker: ThreadPoolExecutor | None = None
+        self._pending: Future[tuple[RawBatch, PreparedBatch]] | None = None
 
     @property
     def spec(self):
@@ -92,10 +50,7 @@ class AsyncDataPipeline:
         return self._pipeline.graph
 
     def start_prefetch(self, raw_batch: RawBatch) -> None:
-        """Launch prefetch in a background thread on the secondary CUDA stream.
-
-        Must be called AFTER graph.advance() for the current batch.
-        """
+        """Submit a batch after publishing the graph updates it depends on."""
         self._start_prefetch(lambda: raw_batch, wait_for_main=True)
 
     def start_batch_prefetch(self, batches, index, *, wait_for_main):
@@ -103,57 +58,47 @@ class AsyncDataPipeline:
         self._start_prefetch(lambda: batches[index], wait_for_main=wait_for_main)
 
     def _start_prefetch(self, load_batch, *, wait_for_main):
+        if self._pending is not None:
+            raise RuntimeError("Consume the pending batch before starting another prefetch.")
         if wait_for_main:
             self._prefetch_stream.wait_stream(torch.cuda.current_stream(self._prefetch_stream.device))
-        self._result = None
-        self._exc = None
+        if self._worker is None:
+            self._worker = ThreadPoolExecutor(max_workers=1)
+        self._pending = self._worker.submit(self._fetch, load_batch)
 
-        prefetch_stream = self._prefetch_stream
-        neg_strat = self._neg_strat
-        pipeline = self._pipeline
-
-        def _fetch():
-            try:
-                with torch.cuda.stream(prefetch_stream):
-                    raw_batch = load_batch()
-                    neg = neg_strat.sample(
-                        raw_batch.src, raw_batch.dst, raw_batch.time, pipeline.graph,
-                        raw_batch.edge_indices,
-                    )
-                    rb = replace(raw_batch, neg=neg)
-                    prepared = pipeline.prepare(rb)
-                    self._result = (rb, prepared)
-            except BaseException as exc:
-                self._exc = exc
-
-        self._thread = threading.Thread(target=_fetch, daemon=True)
-        self._thread.start()
+    def _fetch(self, load_batch):
+        with torch.cuda.stream(self._prefetch_stream):
+            raw_batch = load_batch()
+            neg = self._neg_strat.sample(
+                raw_batch.src, raw_batch.dst, raw_batch.time, self.graph,
+                raw_batch.edge_indices,
+            )
+            rb = replace(raw_batch, neg=neg)
+            return rb, self._pipeline.prepare(rb)
 
     def finish_prefetch(self):
-        if self._thread is not None:
-            self._thread.join()
-            self._thread = None
+        """Wait for outstanding work, discard its result, and stop the worker."""
+        if self._worker is None:
+            return
+        self._worker.shutdown(wait=True)
+        pending = self._pending
+        self._worker = None
+        self._pending = None
+        if pending is not None:
             torch.cuda.current_stream(self._prefetch_stream.device).wait_stream(self._prefetch_stream)
-        self._result = None
-        self._exc = None
 
     def get(self) -> tuple[RawBatch, PreparedBatch]:
-        """Block until prefetch is done; return (raw_batch_with_neg, prepared_batch).
-
-        Synchronizes the prefetch stream into the main stream so all tensor
-        data is safe to use on the default stream.
-        """
-        if self._thread is not None:
-            self._thread.join()
-            self._thread = None
-
-        stream = torch.cuda.current_stream(self._prefetch_stream.device)
-        stream.wait_stream(self._prefetch_stream)
-        if self._exc is not None:
-            raise self._exc
-
-        raw, prepared = self._result
-        self._result = None
+        """Consume the pending batch and make its tensors safe on the caller's stream."""
+        pending = self._pending
+        if pending is None:
+            raise RuntimeError("Start a prefetch before getting a batch.")
+        try:
+            raw, prepared = pending.result()
+        finally:
+            if pending.done():
+                self._pending = None
+                stream = torch.cuda.current_stream(self._prefetch_stream.device)
+                stream.wait_stream(self._prefetch_stream)
         _record_stream(raw, stream)
         _record_stream(prepared, stream)
         return raw, prepared

@@ -484,3 +484,39 @@ def test_backbone_uses_same_indexed_inputs(name):
             model.evolve(group.src, group.dst, group.time, group.edge_feat)
         model.thaw(state)
         torch.testing.assert_close(state[0], model.memory.memory, rtol=0, atol=0)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+@pytest.mark.parametrize("sampling", [RandomNegative, HistoricalNegative])
+def test_adaptive_prefetch_keeps_training_order_and_rng_with_partial_tail(sampling):
+    from tgengine.models.graphmixer import GraphMixer
+
+    n = 86
+    ids = torch.arange(n)
+    ds = TemporalDataset(ids % 6, (ids + 1) % 6, ids.double(), torch.ones(n, 2),
+                         None, 6, n, 83, 85)
+    graph, full, batches = IndexedHistory.from_dataset(ds, 2, 2, "cuda", edge_feature_device="cpu")
+    runs = []
+    for mode in (False, "auto"):
+        torch.manual_seed(204)
+        model = GraphMixer(d_model=8, d_edge=2, d_time=8, K=3, dropout=0.25)
+        neg = sampling(6, pool_size=8) if sampling is HistoricalNegative else sampling(6)
+        engine = Engine(model, graph, *batches, neg, APEval(),
+                        TrainConfig(device="cuda", batch_size=2, async_pipeline=mode), preloaded_eval_graph=full)
+        observed = []
+        with model.register_forward_pre_hook(lambda m, args: observed.append((args[0].time, args[0].neg))):
+            engine._train_epoch()
+        if mode == "auto":
+            assert engine.prefetch_schedule.decision_count == 1
+            assert engine.prefetch_schedule.remaining == 31
+        times, negatives = map(torch.cat, zip(*observed))
+        assert times.tolist() == list(range(ds.train_end))
+        states = [torch.cuda.get_rng_state(), negatives, *model.parameters()]
+        if sampling is HistoricalNegative:
+            states += [neg._pool._count, neg._pool._pool]
+        for state in engine.optimizer.state.values():
+            assert int(state["step"]) == len(batches[0])
+            states.extend([state["exp_avg"], state["exp_avg_sq"]])
+        runs.append(states)
+    for actual, expected in zip(*runs, strict=True):
+        torch.testing.assert_close(actual, expected, rtol=0, atol=0)

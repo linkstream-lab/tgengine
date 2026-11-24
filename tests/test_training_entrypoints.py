@@ -162,6 +162,7 @@ def test_encoded_yaml_auto_placement(tmp_path, monkeypatch, reserve, expected_de
         assert graph.table is engine._eval_graph.table
         assert graph.table[3].dtype == torch.int8 and graph.table[3].device.type == expected_device
         assert graph.table[3].shape == (8, 2)
+        assert (engine.prefetch_schedule is not None) == (expected_device == "cpu")
         assert engine._raw_model.batch_endpoints
         assert engine._amp_dtype == torch.bfloat16
         assert not engine._replay_batches

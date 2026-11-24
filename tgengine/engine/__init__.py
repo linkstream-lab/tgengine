@@ -5,7 +5,6 @@ import json
 import math
 import os
 import time as time_module
-from itertools import repeat
 from typing import Dict, List, Optional, Tuple, Union
 
 import torch
@@ -23,6 +22,7 @@ from tgengine.tasks.base import TaskHead
 from tgengine.utils.logging import TrainLogger, validate_config
 
 from .config import TrainConfig
+from .prefetch_schedule import PrefetchSchedule
 from .eval import (
     APEval,
     AUCEval,
@@ -170,10 +170,17 @@ class Engine:
         self._primary_metric = primary_metric or self._infer_primary_metric()
         self._use_tasks = bool(self._tasks)
 
+        adaptive_host = (
+            config.async_pipeline == "auto" and config.device.startswith("cuda")
+            and isinstance(graph, IndexedHistory) and graph.uses_host_edge_features
+            and isinstance(train_batches, EventBatches) and not config.distributed
+        )
+        self.prefetch_schedule = PrefetchSchedule() if adaptive_host else None
+        use_prefetch = adaptive_host or config.async_pipeline is True
         self._replay_batches = (
             config.replay_batches and model.supports_batch_replay and graph.supports_topology_replay
             and model.gather_spec.neighbors.k2 == 0
-            and not (tasks or config.use_amp or config.async_pipeline or config.distributed
+            and not (tasks or config.use_amp or use_prefetch or config.distributed
                      or config.compile_model or config.warmup_steps)
         )
         self._skip_empty_histories = False
@@ -192,7 +199,7 @@ class Engine:
         self.pipeline = DataPipeline(model.gather_spec, graph)
         self.async_pipeline = (
             AsyncDataPipeline(model.gather_spec, graph, neg_strategy)
-            if config.async_pipeline and config.device.startswith("cuda")
+            if use_prefetch and config.device.startswith("cuda")
             else None
         )
         if preloaded_eval_graph is None:
@@ -607,6 +614,9 @@ class Engine:
             },
         }
 
+        if self.prefetch_schedule is not None:
+            result["stats"]["prefetch_schedule"] = self.prefetch_schedule.summary()
+
         if self._rank == 0 and self.config.result_dir:
             os.makedirs(self.config.result_dir, exist_ok=True)
             path = os.path.join(self.config.result_dir, "result.json")
@@ -634,7 +644,10 @@ class Engine:
         if host_prefetch:
             total_loss = self._train_epoch_sync(self.async_pipeline)
         elif self.async_pipeline is not None:
-            total_loss = self._train_epoch_async()
+            try:
+                total_loss = self._train_epoch_async()
+            finally:
+                self.async_pipeline.finish_prefetch()
         elif self._replay_batches and self.graph.supports_topology_replay:
             from .replay import train_epoch_replay
             total_loss = train_epoch_replay(self, self._sharded_batches())
@@ -665,43 +678,81 @@ class Engine:
     def _autocast(self):
         return torch.amp.autocast("cuda", dtype=self._amp_dtype, enabled=self._amp_dtype is not None)
 
+    def _optimize_batch(self, step_idx, prepared):
+        self.optimizer.zero_grad()
+        with self._autocast():
+            loss = self._step(prepared).loss
+            if self._use_tasks:
+                loss = loss + self._step_independent_heads(step_idx)
+        self._backward_step(loss)
+        return loss
+
+    def _preparation_windows(self, batches, prefetch):
+        schedule = self.prefetch_schedule
+        if schedule is None or not isinstance(batches, EventBatches):
+            yield 0, len(batches), prefetch
+            return
+
+        stream = torch.cuda.current_stream(self.graph.device)
+        start = 0
+        while start < len(batches):
+            pipe = prefetch if schedule.prefetch else None
+            stop = start
+            limit = min(len(batches), start + schedule.remaining)
+            while stop < limit and batches.batch_length(stop) == batches.size:
+                stop += 1
+            if start == stop:
+                yield start, start + 1, pipe
+                start += 1
+                continue
+            measured = schedule.measuring
+            if measured:
+                stream.synchronize()
+                before = time_module.perf_counter()
+            yield start, stop, pipe
+            if measured:
+                stream.synchronize()
+                elapsed = time_module.perf_counter() - before
+            previous_decisions = schedule.decision_count
+            schedule.observe(elapsed if measured else None, stop - start)
+            if schedule.decision_count != previous_decisions and self._rank == 0:
+                stats = schedule.summary()
+                mode = "prefetch" if schedule.selected else "synchronous"
+                tqdm.write(f"Host batch preparation selected {mode} "
+                           f"(sync {1000 * stats['sync_seconds_per_batch']:.2f}, "
+                           f"prefetch {1000 * stats['prefetch_seconds_per_batch']:.2f} ms/batch)")
+            start = stop
+
     def _train_epoch_sync(self, prefetch: Optional[AsyncDataPipeline] = None) -> float:
         total_loss = 0.0
         batches = self._sharded_batches()
-        iterator = batches if prefetch is None else repeat(None, len(batches))
-        if self._rank == 0:
-            iterator = tqdm(iterator, total=len(batches), desc="Training")
         wait_for_main = not (type(self.neg_strategy) is RandomNegative and isinstance(batches, EventBatches))
-        if prefetch is not None and batches:
-            prefetch.start_batch_prefetch(batches, 0, wait_for_main=True)
         try:
-            for step_idx, raw_batch in enumerate(iterator):
-                if prefetch is None:
-                    raw_batch.neg = self.neg_strategy.sample(
-                        raw_batch.src, raw_batch.dst, raw_batch.time, self.graph, raw_batch.edge_indices,
-                    )
-                    prepared = self.pipeline.prepare(raw_batch)
-                else:
-                    raw_batch, prepared = prefetch.get()
-                self.optimizer.zero_grad()
-                with self._autocast():
-                    output = self._step(prepared)
-                    if self._use_tasks:
-                        indep_loss = self._step_independent_heads(step_idx)
-                        total_step_loss = output.loss + indep_loss
-                    else:
-                        total_step_loss = output.loss
-                self._backward_step(total_step_loss)
-                if prefetch is None:
-                    total_loss += total_step_loss.item()
-                self._raw_model.evolve(raw_batch.src, raw_batch.dst, raw_batch.time, raw_batch.edge_feat)
-                if hasattr(self.neg_strategy, "update"):
-                    self.neg_strategy.update(raw_batch.src, raw_batch.dst)
-                if prefetch is not None:
-                    # Submit after this batch's RNG work, before the loss read synchronizes the stream.
-                    if step_idx + 1 < len(batches):
-                        prefetch.start_batch_prefetch(batches, step_idx + 1, wait_for_main=wait_for_main)
-                    total_loss += total_step_loss.item()
+            with tqdm(total=len(batches), desc="Training", disable=self._rank != 0) as progress:
+                for start, stop, pipe in self._preparation_windows(batches, prefetch):
+                    if pipe is not None and start < stop:
+                        pipe.start_batch_prefetch(batches, start, wait_for_main=True)
+                    for i in range(start, stop):
+                        if pipe is None:
+                            raw = batches[i]
+                            raw.neg = self.neg_strategy.sample(
+                                raw.src, raw.dst, raw.time, self.graph, raw.edge_indices,
+                            )
+                            prepared = self.pipeline.prepare(raw)
+                        else:
+                            raw, prepared = pipe.get()
+                        loss = self._optimize_batch(i, prepared)
+                        if pipe is None:
+                            total_loss += loss.item()
+                        self._raw_model.evolve(raw.src, raw.dst, raw.time, raw.edge_feat)
+                        if hasattr(self.neg_strategy, "update"):
+                            self.neg_strategy.update(raw.src, raw.dst)
+                        if pipe is not None:
+                            # Sample only after this step's RNG and state updates have been submitted.
+                            if i + 1 < stop:
+                                pipe.start_batch_prefetch(batches, i + 1, wait_for_main=wait_for_main)
+                            total_loss += loss.item()
+                        progress.update()
         finally:
             if prefetch is not None:
                 prefetch.finish_prefetch()
@@ -725,37 +776,15 @@ class Engine:
         for i in iterator:
             rb, prepared = pipe.get()
 
-            # Flush the previous batch's edges into the neg pool BEFORE issuing
-            # the next prefetch. Order matters for thread safety:
-            #   - Python layer: pipe.get() already joined the prefetch thread T_i,
-            #     and T_{i+1} hasn't started yet, so no concurrent pool access.
-            #   - GPU layer: start_prefetch() calls prefetch_stream.wait_stream(main),
-            #     so the update kernel launched here on the main stream is
-            #     guaranteed to complete before T_{i+1}'s sample kernel reads
-            #     the pool on the prefetch stream.
-            # Net effect vs sync: pool membership lags by one batch (batch i's
-            # edges become visible to sampling at batch i+2 instead of i+1).
+            # On this legacy path, batch i enters the negative pool before sampling i+2.
             if prev_rb is not None and neg_has_update:
                 self.neg_strategy.update(prev_rb.src, prev_rb.dst)
             prev_rb = rb
 
-            # Issue prefetch for next batch BEFORE compute, so it overlaps with
-            # forward/backward of the current batch. Safe because the training graph
-            # is static (frozen CSR; train loop calls model.evolve, not graph.advance),
-            # so prefetch(i+1) has no dependency on compute(i).
             if i + 1 < len(batches):
                 pipe.start_prefetch(batches[i + 1])
 
-            self.optimizer.zero_grad()
-            with self._autocast():
-                output = self._step(prepared)
-                if self._use_tasks:
-                    indep_loss = self._step_independent_heads(i)
-                    total_step_loss = output.loss + indep_loss
-                else:
-                    total_step_loss = output.loss
-            self._backward_step(total_step_loss)
-            total_loss += total_step_loss.item()
+            total_loss += self._optimize_batch(i, prepared).item()
             self._raw_model.evolve(rb.src, rb.dst, rb.time, rb.edge_feat)
 
         if prev_rb is not None and neg_has_update:
