@@ -59,6 +59,15 @@ def array(root, name):
     return torch.from_numpy(np.load(root / (name + ".npy")))
 
 
+def decode_int8_history(old):
+    def get(*args, **kwargs):
+        out = old(*args, **kwargs)
+        out.edge_feats = out.edge_feats.float().mul_(1 / 127)
+        return out
+
+    return get
+
+
 def prepare(csv, output):
     import pandas as pd
 
@@ -156,14 +165,6 @@ def main():
     pool = torch.unique(dst[: ds.train_end]).cuda()
     first = len(batches[0]) // 2
 
-    def gather(old):
-        def get(*args, **kwargs):
-            out = old(*args, **kwargs)
-            out.edge_feats = out.edge_feats.float().mul_(1 / 127)
-            return out
-
-        return get
-
     recent = [g.recent for g in [graph, ev]]
     index_select = torch.index_select
 
@@ -188,7 +189,7 @@ def main():
             table = (*original[:3], array(root, "int8"))
             for view, old in zip([graph, ev], recent):
                 view.table = table
-                view.recent = gather(old)
+                view.recent = decode_int8_history(old)
             for b in batches:
                 b.table = table
         cases = [(128, False), (128, True), (256, True), (256, False)]
