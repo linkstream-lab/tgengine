@@ -39,7 +39,7 @@ TGEngine 为连续时间动态图模型提供统一的训练循环。模型声�
 在虚拟环境中安装与硬件匹配的 [PyTorch](https://pytorch.org/get-started/locally/)，然后从 GitHub 安装 TGEngine。安装包自带训练配置，可以在任意目录运行。
 
 ```bash
-python -m pip install git+https://github.com/Postroggy/tgengine.git
+python -m pip install git+https://github.com/linkstream-lab/tgengine.git
 tgengine list-configs
 tgengine train dygformer/wikipedia training.epochs=1
 ```

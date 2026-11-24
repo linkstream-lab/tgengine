@@ -1,6 +1,6 @@
 # Publishing TGEngine
 
-For the first release, a PyPI account owner must create a [pending Trusted Publisher](https://docs.pypi.org/trusted-publishers/creating-a-project-through-oidc/) with project name `tgengine`, GitHub owner `Postroggy`, repository `tgengine`, workflow filename `release.yml` and environment `pypi`. If the repository moves, update the publisher and repository links before releasing again.
+For the first release, a PyPI account owner must create a [pending Trusted Publisher](https://docs.pypi.org/trusted-publishers/creating-a-project-through-oidc/) with project name `tgengine`, GitHub owner `linkstream-lab`, repository `tgengine`, workflow filename `release.yml` and environment `pypi`. If the repository moves, update the publisher and repository links before releasing again.
 
 1. Set the distribution version in `tgengine/__init__.py`. For a PEP 440 prerelease use a version such as `0.1.0a1`.
 2. Merge the release commit and confirm the Package workflow passed. Install its wheel on a supported CUDA system and run a training preset from outside the checkout.

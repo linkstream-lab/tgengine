@@ -52,7 +52,7 @@ In the RTX 4080 DyGFormer comparison, one epoch took 17.3 s on Wikipedia (25.4 s
 Install a [PyTorch build for your hardware](https://pytorch.org/get-started/locally/) in a virtual environment. Install TGEngine from GitHub and run a bundled preset from any directory.
 
 ```bash
-python -m pip install git+https://github.com/Postroggy/tgengine.git
+python -m pip install git+https://github.com/linkstream-lab/tgengine.git
 tgengine list-configs
 tgengine train dygformer/wikipedia training.epochs=1
 ```

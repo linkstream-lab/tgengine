@@ -7,7 +7,7 @@ This guide walks you through installing TGEngine, running your first experiment,
 In a virtual environment, install a [PyTorch build for your hardware](https://pytorch.org/get-started/locally/) and then TGEngine. Training presets ship with the package.
 
 ```bash
-python -m pip install git+https://github.com/Postroggy/tgengine.git
+python -m pip install git+https://github.com/linkstream-lab/tgengine.git
 tgengine list-configs
 tgengine train dygformer/wikipedia training.epochs=1
 ```

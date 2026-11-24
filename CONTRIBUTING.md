@@ -7,7 +7,7 @@ Use GitHub issues for reproducible bugs and feature proposals. For training erro
 Install a compatible PyTorch build, then install a development checkout in a virtual environment.
 
 ```bash
-git clone https://github.com/Postroggy/tgengine.git
+git clone https://github.com/linkstream-lab/tgengine.git
 cd tgengine
 python -m pip install -e '.[dev]'
 python -m pytest tests/test_training_entrypoints.py tests/test_edge_feature_encoding.py

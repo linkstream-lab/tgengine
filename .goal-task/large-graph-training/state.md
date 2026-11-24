@@ -2,7 +2,7 @@
 
 ## 基线与范围
 
-已确认 Deep 模式。2026-11-23 初始化时，本地 main 与 GitHub Postroggy/tgengine 的 origin/main 均为 9f55259e7a013ffe307f185d581ec212d7bfc686。本段记录启动时的基线。目标是以同一模型、精度与训练算法，在 RTX 4080 上提高真实大图的正常训练入口吞吐，支持多种特征组合，交付可供未来模型使用的框架优化。Mamba 是主要工作负载与未来基座的代表；本轮交付范围为训练框架。GraphMixer 与 DyGFormer 验证迁移性，TGN 做受影响路径的兼容检查。
+已确认 Deep 模式。2026-11-23 初始化时，本地 main 与 GitHub linkstream-lab/tgengine 的 origin/main 均为 9f55259e7a013ffe307f185d581ec212d7bfc686。本段记录启动时的基线。目标是以同一模型、精度与训练算法，在 RTX 4080 上提高真实大图的正常训练入口吞吐，支持多种特征组合，交付可供未来模型使用的框架优化。Mamba 是主要工作负载与未来基座的代表；本轮交付范围为训练框架。GraphMixer 与 DyGFormer 验证迁移性，TGN 做受影响路径的兼容检查。
 
 有效依据依次是用户最新确认、项目规范、验收事项和本文件。运行遵循 AGENTS.md；已有测量见 docs/performance_report.md，新增模型接口见 docs/adding_models.md。采集与计时复用 benchmarks/speed/profile_sync_training.py 和 bench_batch_dispatch.py（位于同目录），先核对其模式、配置和计时边界是否覆盖实际路径。压测记录中的代理特征、冷缓存与已热缓存分别标明。
 
@@ -10,7 +10,7 @@
 
 - scnu 的 ~/CodeBase/Graph/DG_Data/tgbl-comment 含 1.6G 边表和两份评估负样本文件，表头为 ts,src,dst,subreddit,num_words,score。确认加载器、事件规模、切分、ID 映射、字段含义、预测时的可见性与授权数据范围。目标图的最终模式和特征尚未知；使用真实拓扑，另标注窄/宽代理特征与数量，禁止使用未来信息。若基线容量不足，记录失败点，并在共同可容纳的规模做同口径 A/B。
 - 优先用 configs/dygmamba/wikipedia.yaml 和 tgengine/run.py 的 dygmamba 入口作为代表，按数据实际维度检查 d_edge。通过 scripts/run_mamba.sh 及 AGENTS.md 的 scnu glibc 环境，在相同设置的前后两侧以 trace 验证 Mamba selective scan 的 CUDA 前向和反向实际执行。tgengine/nn/seq_encoder.py 中的 MambaSeqEncoder 有 GRU 回退；仅能导入、测试跳过、或只见 GRU 的结果均不足以通过此门槛。检查现有 CUDA Graph 或编译是否兼容，再决定启用。运行时依赖、真实吞吐仍待验证。
-- Git 远端为 https://github.com/Postroggy/tgengine，验证和审阅通过后推送 main。远程操作前按 UUID 和卡名核实物理 RTX 4080（GPU-9a83138d-ee53-0437-5d69-d9b98966d80a），可按已授权范围暂时暂停该卡自己的矿工，作业退出恢复并核验。其他卡及进程保持原运行状态；不设 CUDA_DEVICE_ORDER。长作业用 tmux 和日志。
+- Git 远端为 https://github.com/linkstream-lab/tgengine，验证和审阅通过后推送 main。远程操作前按 UUID 和卡名核实物理 RTX 4080（GPU-9a83138d-ee53-0437-5d69-d9b98966d80a），可按已授权范围暂时暂停该卡自己的矿工，作业退出恢复并核验。其他卡及进程保持原运行状态；不设 CUDA_DEVICE_ORDER。长作业用 tmux 和日志。
 
 ## 里程碑与验收
 
