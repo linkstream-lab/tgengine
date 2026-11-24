@@ -30,12 +30,9 @@
 
 ## 为什么选择 TGEngine？
 
-现有的 CTDG 框架要求你为每个新模型重写训练脚本，且数据管线受限于 CPU 瓶颈。TGEngine 同时解决这两个问题：
+TGEngine 为连续时间动态图模型提供统一的训练循环。模型声明需要哪些历史邻居和特征，框架负责按事件时间采样、放置特征、生成负样本和评估。
 
-- **60 行添加新模型** &mdash; 声明 `GatherSpec`，实现 `forward()`，完成。
-- **端到端训练快 1.3&ndash;1.6x**，数据管线快 **5&ndash;7x**（GPU 融合邻居采样）。
-- **可插拔评估** &mdash; AP、AUC-ROC、MRR、Hits@K、三路负采样，开箱即用。
-- **智能评估调度** &mdash; 基于 loss 变化自适应触发验证，大数据集节省高达 70% 评估时间。
+在 RTX 4080 上对比 DyGFormer 时，Wikipedia 每轮用时 17.3 秒，DyGLib 为 25.4 秒。Reddit 每轮用时 86.2 秒，DyGLib 为 134.8 秒。收益随数据集、历史长度和特征存储位置而变化。[配置、耗时与性能剖析](docs/performance_report.md)
 
 ## 安装
 

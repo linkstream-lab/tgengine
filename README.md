@@ -7,8 +7,7 @@
 </p>
 
 <p align="center">
-  <strong>High-Performance Continuous-Time Dynamic Graph Learning Framework</strong><br>
-
+  <strong>High-Performance Continuous-Time Dynamic Graph Learning Framework</strong>
 </p>
 
 <p align="center">
@@ -42,18 +41,9 @@
 
 ## ✦ Why TGEngine?
 
-Existing CTDG frameworks make you choose between **research flexibility** and **training performance** — rewriting training loops for every model, or living with CPU-bottlenecked data pipelines.
+TGEngine uses one training loop for continuous-time dynamic graph models. A model declares the neighbor history and features it needs. The engine handles causal sampling, feature placement, negative sampling and evaluation.
 
-TGEngine refuses the tradeoff:
-
-|  | DyGLib | TGM | **TGEngine** |
-|---|:---:|:---:|:---:|
-| Add new model | Modify 500-line train script | Encoder + hook + example | **~60 lines, 1 class** |
-| Data pipeline | CPU Python loop | GPU hook pipeline | **GPU-fused, single kernel** |
-| Async prefetch | ✗ | ✗ | **✓** |
-| Eval protocols | AP | TGB MRR | **AP · AUC · MRR · Hits@K · 3-Way · Node/Edge/Anomaly** |
-| Cross-domain | ✗ | ✗ | **✓ MixedDataset + CrossMamba zero-shot** |
-| Adaptive eval scheduling | ✗ | ✗ | **✓ (saves ~70% eval time)** |
+In the RTX 4080 DyGFormer comparison, one epoch took 17.3 s on Wikipedia (25.4 s with DyGLib) and 86.2 s on Reddit (134.8 s with DyGLib). Dataset size, history length and feature placement affect the result. [Configurations, timings and profiler measurements](docs/performance_report.md)
 
 ---
 
