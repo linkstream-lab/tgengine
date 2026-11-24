@@ -6,6 +6,3 @@ contact_links:
   - name: Discuss an idea
     url: https://github.com/linkstream-lab/tgengine/discussions/categories/ideas
     about: Explore a research direction or design before proposing an implementation.
-  - name: Report a security concern
-    url: https://github.com/linkstream-lab/tgengine/blob/main/SECURITY.md
-    about: Choose a reporting channel appropriate for the information you need to share.
