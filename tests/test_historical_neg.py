@@ -171,3 +171,44 @@ def test_random_negative_update_is_noop():
     s = neg.sample(torch.tensor([0]), torch.tensor([1]), torch.tensor([0.0]),
                    None, None)
     assert 0 <= s.item() < 30
+
+
+def test_batched_reservoir_matches_chronological_writes_and_random_state():
+    capacity, nodes = 3, 12
+    pool = HistoricalNegPool(nodes, capacity, "cuda")
+    expected = torch.full((nodes, capacity), -1, dtype=torch.int32)
+    counts = [0] * nodes
+    for seed, sources in enumerate(([3, 1, 3, 3, 1] * 9, [1, 2, 1, 3] * 12)):
+        src = torch.tensor(sources, device="cuda")
+        dst = torch.arange(len(src), device="cuda") % nodes
+        torch.cuda.manual_seed(seed)
+        accept = torch.rand(len(src), device="cuda").cpu().tolist()
+        replace = torch.randint(capacity, (len(src),), device="cuda").cpu().tolist()
+        order = sorted(range(len(sources)), key=sources.__getitem__)
+        for i, event in enumerate(order):
+            node = sources[event]
+            counts[node] += 1
+            count = counts[node]
+            if count <= capacity or accept[i] < capacity / count:
+                slot = count - 1 if count <= capacity else replace[i]
+                expected[node, slot] = event % nodes
+        rng = torch.cuda.get_rng_state()
+        torch.cuda.manual_seed(seed)
+        pool.update(src, dst)
+        assert torch.equal(rng, torch.cuda.get_rng_state())
+        torch.testing.assert_close(pool._count.cpu(), torch.tensor(counts))
+        torch.testing.assert_close(pool._pool.cpu(), expected)
+
+    for query in ([], [1, 2, 3], [0, 0], [1, 0, 2, 4, 1]):
+        src = torch.tensor(query, dtype=torch.long, device="cuda")
+        valid = pool._pool[src].ne(pool.PADDING).sum(1)
+        before = torch.cuda.get_rng_state()
+        slots = (torch.rand(len(query), device="cuda") * valid.float()).long().clamp(max=capacity-1)
+        reference = pool._pool[src, slots].long()
+        empty = valid == 0
+        if empty.any():
+            reference[empty] = torch.randint(nodes, (int(empty.sum()),), device="cuda")
+        after = torch.cuda.get_rng_state()
+        torch.cuda.set_rng_state(before)
+        torch.testing.assert_close(pool.sample(src), reference)
+        assert torch.equal(torch.cuda.get_rng_state(), after)

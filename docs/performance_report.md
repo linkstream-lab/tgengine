@@ -1,5 +1,28 @@
 # TGEngine Framework Performance Report
 
+## 历史负采样与连续时间查询的重复量（2026-11-24）
+
+scnu RTX 4080，无 profiler，和 `86e40fa` 的同一历史负采样策略交替对照四轮。采样池 8,192 个节点，每节点 512 槽，一半节点已填满，其余为空。每轮热身 16 步、计时 96 步。微秒数为中位数。新版读取已有计数和一个目标槽，同批多个事件写同一槽时按先后顺序保留最后一个。[逐窗口数据和训练损失](../benchmarks/results/historical-negative-4080.json)
+
+| 每批正事件 | 仅抽样，旧 → 新（µs） | 抽样及更新，旧 → 新（µs） |
+|---:|---:|---:|
+| 200 | 315 → 202 | 1,066 → 966 |
+| 4,096 | 324 → 210 | 1,076 → 963 |
+
+小图 `tgbl-fixture` 的 YAML 入口（1,200 条事件，DyGMamba K=128、宽 64、两层，batch=8）热身 8 步，计时 24 步，四轮整步耗时中位数 12.17 → 12.55 ms。该窗口没有显示端到端收益。按源节点抽历史交互仍需每节点约 2 KiB 的池，另有一个 64 位计数，使用训练目标集合的均匀随机负采样无需此池。
+
+复现采样 A/B，先用 `git show 86e40fa:tgengine/pipeline/negatives.py > /tmp/baseline_negatives.py` 导出旧实现，再运行 `scripts/run_mamba.sh -m benchmarks.speed.bench_historical_pool --reference /tmp/baseline_negatives.py`。加上 `--config configs/dygformer/reddit.yaml --set data.root="$DATA_ROOT"` 可测真实训练步。
+
+在全量 tgbl-comment（44,314,507 条事件）上另做只读统计。训练进度 10%、50%、90% 各取连续 64 批，每批 200 个事件，查询源、目标和一个随机负目标，时间条件为严格早于当前事件。下表的“跨步重复”以每步已去重的事件行数之和为分母，再求整个窗口可省去的重复访问。最后一列以全部 38,400 次端点查询为分母，只计批内可匹配到相同节点、相同截止时间的非空额外查询。两种 K 的该计数相同。[原始计数](../benchmarks/results/tgbl-comment-history-overlap-4080.json) · [采集脚本](../benchmarks/speed/profile_history_reuse.py)
+
+| 训练位置 | 跨步重复 K=128 | 跨步重复 K=256 | 批内重复非空查询 / 全部查询 |
+|---:|---:|---:|---:|
+| 10% | 77.6% | 79.7% | 432 / 38,400（1.13%） |
+| 50% | 63.3% | 65.4% | 328 / 38,400（0.85%） |
+| 90% | 55.9% | 58.2% | 206 / 38,400（0.54%） |
+
+跨步数字是窗口内事件行完全驻留时的访问节省上界。固定输入行可跨步复用。随参数、对端、时间编码或 dropout 变化的节点表示需要重新计算。不同截止时间也可能选中相同事件序列，本统计没有据此合并查询。复现命令为 `scripts/run_mamba.sh -m benchmarks.speed.profile_history_reuse --data-root "$DATA_ROOT"`。
+
 ## Reddit DyGFormer 的 attention 与全零节点投影（2026-11-24）
 
 在 scnu 的 RTX 4080 上，以 `b5dfde1` 的普通 Reddit 入口为基线。K=63、patch=2、batch=200，FP32 训练，CUDA Graph 重放，GPU 常驻 FP32 边表。每个候选都从相同的参数、空 Adam 状态和 seed 42 开始，取训练中段相同的 12 批热身，再连续计时 96 批，含窗口内重新捕获。共四组交替顺序，无 profiler。所有窗口均完成 108 次参数更新。AP 使用前八个验证批次和固定评估种子。[逐窗口实测](../benchmarks/results/reddit-dygformer-attention-nodes-4080.csv)

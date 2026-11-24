@@ -12,12 +12,10 @@ from tgengine.core.temporal_graph import TemporalGraph
 
 
 class HistoricalNegPool:
-    """Per-node bounded pool for historically-correct negative sampling.
+    """Per-source reservoir over ingested interactions, including repeated edges.
 
-    Uses reservoir sampling so every historical (src, dst) edge has equal
-    probability of being in the pool — semantically equivalent to sampling
-    from the full history, but memory is O(num_nodes * pool_size) and
-    sampling is O(B) GPU gather regardless of dataset size.
+    Each event has the same marginal probability of selection for its source.
+    Storage is O(num_nodes * pool_size). Sampling reads O(batch_size) slots.
 
     Usage:
         pool = HistoricalNegPool(num_nodes, pool_size=512, device="cuda")
@@ -59,21 +57,11 @@ class HistoricalNegPool:
         s_src = src[perm].long()
         s_dst = dst[perm].long()
 
-        # Intra-batch position: 0, 1, 2, ... within each src group
-        # Use cummax trick: set group boundaries, propagate forward
-        if n > 1:
-            change = torch.cat([
-                torch.ones(1, dtype=torch.bool, device=device),
-                s_src[1:] != s_src[:-1],
-            ])
-        else:
-            change = torch.ones(1, dtype=torch.bool, device=device)
-
-        group_start = torch.zeros(n, dtype=torch.int64, device=device)
-        change_pos = torch.where(change)[0]
-        group_start[change_pos] = change_pos
-        group_start, _ = group_start.cummax(0)
-        intra_pos = torch.arange(n, device=device) - group_start  # (n,) 0,1,2,...
+        positions = torch.arange(n, device=device)
+        change = torch.ones(n, dtype=torch.bool, device=device)
+        change[1:] = s_src[1:] != s_src[:-1]
+        starts = torch.where(change, positions, 0).cummax(0).values
+        intra_pos = positions - starts
 
         # Global 1-indexed count for each edge after it is processed
         counts_before = self._count[s_src]
@@ -91,12 +79,13 @@ class HistoricalNegPool:
             torch.randint(0, self.pool_size, (n,), device=device), # random replace
         )
 
-        if accept.any():
-            acc_src = s_src[accept]
-            acc_dst = s_dst[accept]
-            acc_slot = write_slot[accept]
-            # index_put_: last write wins on (src, slot) collisions — acceptable
-            self._pool[acc_src, acc_slot] = acc_dst.to(torch.int32)
+        # A slot can be accepted several times in one batch. Commit its last event.
+        keys = torch.where(accept, s_src * self.pool_size + write_slot, -1)
+        sorted_keys, order = keys.sort(stable=True)
+        last = sorted_keys >= 0
+        last[:-1] &= sorted_keys[:-1] != sorted_keys[1:]
+        winners = order[last]
+        self._pool.view(-1)[keys[winners]] = s_dst[winners].to(torch.int32)
 
         ones = torch.ones(n, dtype=torch.int64, device=device)
         self._count.scatter_add_(0, s_src, ones)
@@ -108,21 +97,15 @@ class HistoricalNegPool:
         Falls back to random sampling for nodes with no history.
         """
         device = src.device
-        pool_rows = self._pool[src.long()]              # (B, pool_size)
-        valid = pool_rows != self.PADDING               # (B, pool_size)
-        valid_counts = valid.sum(dim=1)                 # (B,)
-
+        sources = src.long()
+        valid_counts = self._count[sources].clamp(max=self.pool_size)
         rand_idx = (torch.rand(src.shape[0], device=device) * valid_counts.float()).long()
         rand_idx = rand_idx.clamp(max=self.pool_size - 1)
+        neg = self._pool[sources, rand_idx].long()
 
-        neg = pool_rows.gather(1, rand_idx.unsqueeze(1)).squeeze(1).long()
-
-        no_history = valid_counts == 0
-        if no_history.any():
-            neg = neg.clone()
-            neg[no_history] = torch.randint(
-                0, self.num_nodes, (int(no_history.sum()),), device=device
-            )
+        missing = (valid_counts == 0).nonzero(as_tuple=True)[0]
+        if missing.numel():
+            neg[missing] = torch.randint(0, self.num_nodes, (missing.numel(),), device=device)
         return neg
 
 

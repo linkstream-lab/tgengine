@@ -1,0 +1,67 @@
+{
+  "dataset": "tgbl-comment",
+  "batch_size": 200,
+  "seed": 42,
+  "windows": [
+    {
+      "fraction": 0.1,
+      "steps": 64,
+      "k": 128,
+      "endpoint_queries": 38400,
+      "valid_slots": 2796153,
+      "distinct_event_rows_summed_per_step": 1833233,
+      "distinct_event_rows_in_window": 411119,
+      "repeated_nonempty_node_cutoffs_summed_per_step": 432
+    },
+    {
+      "fraction": 0.5,
+      "steps": 64,
+      "k": 128,
+      "endpoint_queries": 38400,
+      "valid_slots": 2799468,
+      "distinct_event_rows_summed_per_step": 2268219,
+      "distinct_event_rows_in_window": 832092,
+      "repeated_nonempty_node_cutoffs_summed_per_step": 328
+    },
+    {
+      "fraction": 0.9,
+      "steps": 64,
+      "k": 128,
+      "endpoint_queries": 38400,
+      "valid_slots": 3051127,
+      "distinct_event_rows_summed_per_step": 2742846,
+      "distinct_event_rows_in_window": 1208988,
+      "repeated_nonempty_node_cutoffs_summed_per_step": 206
+    },
+    {
+      "fraction": 0.1,
+      "steps": 64,
+      "k": 256,
+      "endpoint_queries": 38400,
+      "valid_slots": 5042756,
+      "distinct_event_rows_summed_per_step": 3257803,
+      "distinct_event_rows_in_window": 660122,
+      "repeated_nonempty_node_cutoffs_summed_per_step": 432
+    },
+    {
+      "fraction": 0.5,
+      "steps": 64,
+      "k": 256,
+      "endpoint_queries": 38400,
+      "valid_slots": 4906177,
+      "distinct_event_rows_summed_per_step": 3964885,
+      "distinct_event_rows_in_window": 1372184,
+      "repeated_nonempty_node_cutoffs_summed_per_step": 328
+    },
+    {
+      "fraction": 0.9,
+      "steps": 64,
+      "k": 256,
+      "endpoint_queries": 38400,
+      "valid_slots": 5434479,
+      "distinct_event_rows_summed_per_step": 4882713,
+      "distinct_event_rows_in_window": 2043304,
+      "repeated_nonempty_node_cutoffs_summed_per_step": 206
+    }
+  ]
+}

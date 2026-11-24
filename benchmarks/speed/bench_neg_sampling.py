@@ -1,25 +1,9 @@
-"""Negative sampling benchmark: TGEngine HistoricalNegPool vs TGM vs DyGLib.
+"""Time three historical sampling workloads.
 
-All three implementations share the same semantic:
-  "For src node s, uniformly sample a historical interaction target as negative."
-
-Semantic equivalence guarantee:
-  - DyGLib: O(E) Python set scan of ALL edges before current batch.
-  - TGM:    O(M) torch.isin over unboundedly growing memory buffer — all history.
-  - TGE-pool: O(B) GPU gather from per-node reservoir pool (pool_size=512).
-    Reservoir sampling guarantees uniform coverage: each of the N historical
-    interactions has probability min(pool_size, N)/N of being in the pool.
-    For LastFM (avg degree ~651), pool_size=512 gives 78% coverage per node.
-
-The critical difference vs the INCORRECT ring-buffer approach (k=32, old):
-  - k=32 ring buffer only covers the 32 most-recent neighbors, not full history.
-  - Given the same input, ring-buffer and full-history produce different distributions.
-  - That comparison was semantically invalid and is NOT repeated here.
-
-Cost model:
-  - DyGLib : O(E) Python set construction per batch  — constant in M, grows with E
-  - TGM    : O(M) torch.isin per batch               — grows unboundedly with dataset
-  - TGE-pool: O(B * pool_size) gather per batch      — bounded, constant in dataset size
+TGEngine gathers one reservoir slot per source query in O(B). The TGM-style
+baseline scans stored interactions and picks one target per unique source.
+Both timings include pipeline.prepare(). The CPU DyGLib-style baseline times
+only sampling from distinct historical pairs after excluding current pairs.
 """
 
 import argparse
@@ -43,7 +27,7 @@ class DyGLibHistNeg:
 
     Maintains numpy arrays of all (src, dst) pairs seen so far.
     Per batch: numpy boolean mask over all edges → Python set construction.
-    Semantics: uniform sample from ALL historical (src, *) pairs.
+    Samples destinations of distinct historical pairs outside the current batch.
     """
 
     def __init__(self, all_src, all_dst, all_times):
@@ -174,7 +158,7 @@ def run_benchmark(
 ):
     print(f"\n{'='*70}")
     print("Historical Negative Sampling Benchmark")
-    print(f"  All three methods sample from FULL history (semantically equivalent)")
+    print("  TGEngine and TGM-style include preparation. DyGLib-style times sampling only.")
     print(f"  device={device}, num_nodes={num_nodes}, seed_edges={num_seed_edges}")
     print(f"  batch_size={batch_size}, pool_size={pool_size}, k={k}")
     print(f"  (LastFM scale: avg degree {num_seed_edges // max(num_nodes,1):.0f} edges/node)")
@@ -268,14 +252,14 @@ def run_benchmark(
     print(f"\n{'Method':<28} {'Semantic':<20} {'ms/iter':>8}  {'vs TGE-pool':>12}")
     print("-" * 75)
     print(f"{'TGE-pool (ours)':<28} {'full-history approx':<20} {t_pool:>8.3f}  {'1.00x':>12}")
-    print(f"{'TGM-style':<28} {'full-history exact':<20} {t_tgm:>8.3f}  {f'{t_tgm/t_pool:.2f}x':>12}")
+    print(f"{'TGM-style':<28} {'per-source history':<20} {t_tgm:>8.3f}  {f'{t_tgm/t_pool:.2f}x':>12}")
     if t_dygl is not None:
-        print(f"{'DyGLib-style':<28} {'full-history exact':<20} {t_dygl:>8.3f}  {f'{t_dygl/t_pool:.2f}x':>12}")
+        print(f"{'DyGLib-style':<28} {'distinct pairs':<20} {t_dygl:>8.3f}")
     else:
-        print(f"{'DyGLib-style':<28} {'full-history exact':<20} {'(skipped)':>8}")
+        print(f"{'DyGLib-style':<28} {'distinct pairs':<20} {'(skipped)':>8}")
 
     print(f"\nCost model:")
-    print(f"  TGE-pool: O(B * pool_size) = {batch_size} * {pool_size} = {batch_size * pool_size:,} ops [BOUNDED]")
+    print(f"  TGE-pool: O(B) count and slot lookups for {batch_size} sources")
     print(f"  TGM:      O(M) scan = {tgm._size:,} entries [GROWS with dataset]")
     if dygl is not None:
         print(f"  DyGLib:   O(E) Python = {num_seed_edges:,} edges [GROWS with dataset]")
@@ -297,7 +281,6 @@ def run_benchmark(
         t_dygl_est = t_small * (num_seed_edges / small_e)
         print(f"\n  DyGLib estimated for E={num_seed_edges:,}: ~{t_dygl_est:.0f}ms "
               f"(calibrated on E=10K → {t_small:.1f}ms)")
-        print(f"  TGE-pool speedup vs DyGLib (estimated): ~{t_dygl_est/t_pool:.0f}x")
 
 
 if __name__ == "__main__":

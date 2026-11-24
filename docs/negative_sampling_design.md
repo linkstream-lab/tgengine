@@ -5,14 +5,14 @@
 
 ## 背景
 
-DyGLib 的 Historical/Inductive 负采样语义要求"从 src 的**全部历史**交互中随机采样"。
+本仓库的 DyGLib 兼容历史采样器从历史边对集合排除当前批次的边对。按源节点采历次交互是另一种负例协议，同一条边的多次交互分别计数。
 TGEngine 的负采样策略需在**正确性对齐**与**大规模预训练可行性**之间权衡。
 
 ## 现有策略语义对照
 
 | 策略 | 语义 | 内存 | 与 DyGLib 对齐 | 适用场景 |
 |------|------|------|---------------|---------|
-| `HistoricalNegative` | reservoir sampling (pool=512)，每条历史边等概率入池 | O(N×512) | **对齐**（无偏） | 小图、正确性基准 |
+| `HistoricalNegative` | reservoir sampling (pool=512)，每条历史边等概率入池 | O(N×512) | 源节点和重复边的权重不同 | 按源节点采历史的训练 |
 | `RandomNegative` | 全图随机采 | O(1) | 不对齐（无历史性） | 快速基线、预训练 |
 | `InBatchNegative` | batch 内其他正样本 dst | O(B) | 不对齐（in-batch 偏置） | 大图预训练、hard negative |
 | `InductiveNegative` | 从未见节点采 | O(N) | 对齐（DyGLib inductive） | inductive 评估 |
@@ -20,8 +20,8 @@ TGEngine 的负采样策略需在**正确性对齐**与**大规模预训练可�
 
 ## 决策
 
-**1. 保留 `HistoricalNegative`（reservoir 512）作为 DyGLib 对齐的正确性基准。**
-- reservoir sampling 保证无偏：每条历史边等概率进入 pool，从 pool 采样等价于从全历史采样。
+**1. 保留 `HistoricalNegative`（reservoir 512）用于按源节点采历史交互。**
+- 对同一源节点，所有已写入交互有相同的边际抽中概率；同一有限池上反复取样会共享池的随机性。池的时间范围取决于调用方写入的事件，多轮训练沿用同一池时也会包含上一轮的交互。逐查询严格按时间截断需要额外协议。
 - pool_size=512 对 degree ≤ 512 的节点是精确的；对 degree > 512 的节点是均匀抽样（统计等价，非精确）。
 - **这不是 ring-buffer 近似**（旧版从最近 K 个采，有偏）。reservoir 是无偏的。
 
@@ -39,7 +39,7 @@ TGEngine 的负采样策略需在**正确性对齐**与**大规模预训练可�
 精确对齐（DyGLibHistoricalNegative，CPU O(E) set 扫描）每 batch 扫全历史边，本质无法 GPU 加速。
 对预训练（10M-100M 边）完全不可行。reservoir 512 已是无偏近似的最优解，再追求精确对齐
 违背框架高性能定位。预训练阶段放松语义是合理的工程 tradeoff，下游评估时可切换回
-HistoricalNegative（小图）或 FixedNegative（TGB 固定负样本）保证指标可比。
+任务指定的负例协议，例如 FixedNegative（TGB 固定负样本），保证指标可比。
 
 ## 相关
 
