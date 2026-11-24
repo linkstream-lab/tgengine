@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import inspect
 import math
+from collections.abc import Iterable
 from dataclasses import replace
 from pathlib import Path
 from time import perf_counter
@@ -335,14 +336,17 @@ def train_from_config(cfg: dict) -> dict[str, float]:
     return best
 
 
-def _parse_overrides(override_strs: list[str]) -> dict:
+def _parse_overrides(override_strs: Iterable[str]) -> dict:
     """Parse 'a.b.c=value' overrides into nested dict."""
     result: dict = {}
     for s in override_strs:
         if "=" not in s:
             raise ValueError(f"Override must be key=value, got: {s}")
         key, val = s.split("=", 1)
-        # Auto-cast value
+        parts = key.split(".")
+        if not all(part and part == part.strip() for part in parts):
+            raise ValueError(f"Override has an invalid dotted key: {key!r}")
+
         parsed_val: Any
         if val.lower() in ("true", "yes"):
             parsed_val = True
@@ -361,29 +365,51 @@ def _parse_overrides(override_strs: list[str]) -> dict:
                 except ValueError:
                     parsed_val = val
 
-        # Build nested dict from dotted key
-        parts = key.split(".")
         d = result
         for part in parts[:-1]:
             d = d.setdefault(part, {})
+            if not isinstance(d, dict):
+                raise ValueError(f"Override {key!r} conflicts with another override")
+        if isinstance(d.get(parts[-1]), dict):
+            raise ValueError(f"Override {key!r} conflicts with another override")
         d[parts[-1]] = parsed_val
 
     return result
 
 
+def _resolve_config(path: str | Path, overrides: Iterable[str]) -> dict:
+    cfg = load_config(path)
+    if not isinstance(cfg, dict):
+        raise ValueError(f"Training configuration {path} must contain a YAML mapping")
+    return merge_config(cfg, _parse_overrides(overrides))
+
+
 def train_from_yaml(path: str | Path, overrides=()) -> dict[str, float]:
-    cfg = merge_config(load_config(path), _parse_overrides(overrides))
-    return train_from_config(cfg)
+    return train_from_config(_resolve_config(path, overrides))
+
+
+def _run_config_cli(config: str, overrides: Iterable[str], *, show_config: bool = False) -> None:
+    try:
+        cfg = _resolve_config(config, overrides)
+    except (FileNotFoundError, ValueError, yaml.YAMLError) as exc:
+        raise SystemExit(f"Error: {exc}") from None
+    if show_config:
+        print(yaml.safe_dump(cfg, sort_keys=False), end="")
+    else:
+        train_from_config(cfg)
 
 
 def main():
-    parser = argparse.ArgumentParser(description="TGEngine YAML-driven trainer")
-    parser.add_argument("config", type=str, help="Path to YAML config file")
-    parser.add_argument("--override", "-o", nargs="*", default=[],
-                        help="Override config values: key.path=value")
+    parser = argparse.ArgumentParser(
+        description="TGEngine YAML-driven trainer",
+        epilog="Run 'tgengine list-configs' to see bundled preset IDs.",
+    )
+    parser.add_argument("config", help="YAML file path or bundled preset ID")
+    parser.add_argument("--override", "-o", metavar="KEY=VALUE", nargs="*", default=[],
+                        help="Override a YAML setting by its dotted key")
     args = parser.parse_args()
 
-    train_from_yaml(args.config, args.override)
+    _run_config_cli(args.config, args.override)
 
 
 if __name__ == "__main__":

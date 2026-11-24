@@ -1,0 +1,26 @@
+.wy-side-nav-search,
+.wy-nav-top {
+  background-color: #38368a;
+}
+.wy-nav-side {
+  background-color: #242537;
+}
+.wy-nav-content {
+  max-width: 62rem;
+}
+.rst-content a {
+  color: #423da4;
+}
+.rst-content a:hover {
+  text-decoration: underline;
+}
+.rst-content a.headerlink {
+  color: #686580;
+}
+.rst-content pre code {
+  line-height: 1.55;
+}
+.rst-content .wy-table-responsive table td {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}

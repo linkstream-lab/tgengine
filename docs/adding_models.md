@@ -1,169 +1,91 @@
-# Adding a New Model
+# Add a custom model
 
-This guide shows how to implement a new CTDG model in TGEngine, from minimal to full-featured.
+Define a `TemporalModel` and train it with the Python `Engine`. The model declares its required histories with a `GatherSpec`. The data pipeline supplies them in a `PreparedBatch`.
 
-## Step 1: Minimal Model (3 things to define)
+## Implement a link predictor
+
+This model projects and averages the edge features of up to 20 previous interactions per endpoint. It scores link candidates with a dot product. Save this block and the training block below in the same Python file, such as `train_custom.py`.
 
 ```python
-from tgengine import TemporalModel, GatherSpec, NeighborSpec, PreparedBatch, ModelOutput
 import torch
-import torch.nn as nn
-import torch.nn.functional as F
+from torch import nn
+from torch.nn import functional as F
 
-class MinimalModel(TemporalModel):
-    # 1. Declare data requirements
+from tgengine import GatherSpec, ModelOutput, NeighborData, NeighborSpec, PreparedBatch, TemporalModel
+
+
+class HistoryLinkPredictor(TemporalModel):
     gather_spec = GatherSpec(neighbors=NeighborSpec(k=20))
 
-    def __init__(self, d_edge: int = 172, d_model: int = 128):
+    def __init__(self, d_edge: int, hidden_dim: int = 64):
         super().__init__()
-        self.proj = nn.Linear(d_edge, d_model)
-        self.out = nn.Linear(d_model * 2, 1)
+        self.project = nn.Linear(d_edge, hidden_dim)
 
-    # 2. Implement forward
-    def forward(self, batch: PreparedBatch) -> ModelOutput:
-        # Mean-pool neighbor edge features as node embedding
-        src_emb = self.proj(batch.src_neighbors.edge_feats).mean(dim=1)
-        dst_emb = self.proj(batch.dst_neighbors.edge_feats).mean(dim=1)
-        neg_emb = self.proj(batch.neg_neighbors.edge_feats).mean(dim=1)
-
-        pos_score = self.out(torch.cat([src_emb, dst_emb], dim=-1)).squeeze(-1)
-        neg_score = self.out(torch.cat([src_emb, neg_emb], dim=-1)).squeeze(-1)
-
-        # 3. Return ModelOutput
-        loss = F.binary_cross_entropy_with_logits(
-            torch.cat([pos_score, neg_score]),
-            torch.cat([torch.ones_like(pos_score), torch.zeros_like(neg_score)]),
-        )
-        return ModelOutput(pos_score=pos_score, neg_score=neg_score, loss=loss)
-```
-
-That's it. This model works with Engine, all eval protocols, and all negative strategies.
-
-## Step 2: Use Built-in Components
-
-TGEngine provides reusable building blocks so you don't reimplement common patterns:
-
-```python
-from tgengine.nn import Time2Vec, TransformerSeqEncoder, ConcatDecoder
-
-class BetterModel(TemporalModel):
-    gather_spec = GatherSpec(neighbors=NeighborSpec(k=32))
-
-    def __init__(self):
-        super().__init__()
-        self.time_enc = Time2Vec(d_model=172)
-        self.encoder = TransformerSeqEncoder(d_in=172, n_layers=2, n_heads=2)
-        self.decoder = ConcatDecoder(d_in=172)
+    def pool_history(self, history: NeighborData) -> torch.Tensor:
+        valid = history.mask.unsqueeze(-1)
+        values = self.project(history.edge_feats)
+        return (values * valid).sum(dim=1) / valid.sum(dim=1).clamp_min(1)
 
     def forward(self, batch: PreparedBatch) -> ModelOutput:
-        # Time2Vec adds temporal encoding to neighbor features
-        src_feat = self.time_enc(batch.src_neighbors)  # (B, K, d)
-        dst_feat = self.time_enc(batch.dst_neighbors)
-        neg_feat = self.time_enc(batch.neg_neighbors)
-
-        # Encode sequences into fixed-size embeddings
-        src_emb = self.encoder(src_feat, batch.src_neighbors.mask)  # (B, d)
-        dst_emb = self.encoder(dst_feat, batch.dst_neighbors.mask)
-        neg_emb = self.encoder(neg_feat, batch.neg_neighbors.mask)
-
-        # Decoder handles scoring + loss computation
-        return self.decoder(src_emb, dst_emb, neg_emb)
+        src = self.pool_history(batch.src_neighbors)
+        dst = self.pool_history(batch.dst_neighbors)
+        neg = self.pool_history(batch.neg_neighbors)
+        pos_score = (src * dst).sum(dim=-1)
+        neg_score = (src * neg).sum(dim=-1)
+        logits = torch.cat((pos_score, neg_score))
+        targets = torch.cat((torch.ones_like(pos_score), torch.zeros_like(neg_score)))
+        loss = F.binary_cross_entropy_with_logits(logits, targets)
+        return ModelOutput(loss=loss, pos_score=pos_score, neg_score=neg_score)
 ```
 
-### Available Components
+With one sampled negative per interaction, `batch.src`, `batch.dst`, `batch.neg` and `batch.time` have shape `(B,)`. Each endpoint's `NeighborData` contains `neighbor_ids`, `timestamps` and `mask` with shape `(B, K)` and `edge_feats` with shape `(B, K, d_edge)`. The mask identifies valid history rows. The example pools valid rows only and gives empty histories a zero vector. Return one positive logit and one negative logit per interaction plus a scalar training loss.
 
-| Category | Options |
-|----------|---------|
-| **Time Encoders** | `Time2Vec`, `HarmonicEncoder`, `FixedCosineTimeEncoder` |
-| **Sequence Encoders** | `TransformerSeqEncoder`, `GRUSeqEncoder`, `MambaSeqEncoder`, `MeanPoolEncoder` |
-| **Decoders** | `ConcatDecoder`, `BilinearDecoder`, `ConcatMLPDecoder`, `MergeDecoder` |
+For a sampler with multiple negatives per interaction, `batch.neg` has shape `(B, N_neg)` and negative history is flattened to `(B * N_neg, K, d_edge)`. Expand or broadcast the corresponding source embeddings before scoring. Return negative logits with shape `(B, N_neg)` and include them in the training loss.
 
-## Step 3: Stateful Models (TGN-style)
-
-If your model maintains per-node state (like TGN's memory), implement three additional methods:
+## Train on UCI
 
 ```python
-class StatefulModel(TemporalModel):
-    gather_spec = GatherSpec(neighbors=NeighborSpec(k=10))
+from tgengine import APEval, Engine, RandomNegative, TemporalGraph, TrainConfig, load_dataset
 
-    def __init__(self, num_nodes: int, d_mem: int = 172):
-        super().__init__()
-        self.memory = NodeMemory(num_nodes, d_mem)
-        # ... other layers ...
-
-    def forward(self, batch: PreparedBatch) -> ModelOutput:
-        mem = self.memory.get(batch.src)  # read current memory
-        # ... use memory in computation ...
-        return ModelOutput(...)
-
-    def evolve(self, src, dst, time, edge_feat):
-        """Update memory after each training batch."""
-        self.memory.update(src, dst, time, edge_feat)
-
-    def freeze(self):
-        """Snapshot memory state before evaluation."""
-        return self.memory.snapshot()
-
-    def thaw(self, state):
-        """Restore memory state after evaluation."""
-        self.memory.restore(state)
-```
-
-The Engine calls these automatically at the right times.
-
-## Step 4: MRR Evaluation Support
-
-For TGB-style ranking evaluation, implement `encode_nodes` and `score_pairs`:
-
-```python
-class MRRCapableModel(TemporalModel):
-    supports_independent_encode = True  # enable fast MRR path
-
-    def encode_nodes(self, neighbors: NeighborData, times: Tensor) -> Tensor:
-        """Encode nodes independently (no src-dst coupling)."""
-        feat = self.time_enc(neighbors)
-        return self.encoder(feat, neighbors.mask)  # (N, d)
-
-    def score_pairs(self, src_emb: Tensor, dst_emb: Tensor) -> Tensor:
-        """Score pre-encoded (src, dst) pairs."""
-        return (src_emb * dst_emb).sum(dim=-1)  # (N,)
-```
-
-This enables the fast MRR evaluation path (encode unique nodes once, score all pairs via dot product) instead of the slow path (run full forward for each candidate).
-
-## Step 5: Run It
-
-```python
-from tgengine import load_dataset, TemporalGraph, Engine, TrainConfig, APEval, RandomNegative
-
-dataset = load_dataset("wikipedia", dataset_path="datasets")
-graph = TemporalGraph(dataset.num_nodes, buffer_size=32,
-                      edge_feat_dim=dataset.edge_feat_dim, device="cuda")
-
-model = BetterModel()
-engine = Engine(
-    model, graph,
-    train_batches=dataset.get_batches("train", 200),
-    val_batches=dataset.get_batches("val", 200),
-    test_batches=dataset.get_batches("test", 200),
-    neg_strategy=RandomNegative(dataset.num_nodes),
-    eval_protocol=APEval(),
-    config=TrainConfig(epochs=50, lr=1e-4),
+dataset = load_dataset("uci", dataset_path="datasets")
+device = "cuda"
+train, val, test = (
+    dataset.get_batches(split, batch_size=200, device=device)
+    for split in ("train", "val", "test")
 )
-results = engine.train()
-print(f"Test AP: {results['ap']:.4f}")
+
+engine = Engine(
+    model=HistoryLinkPredictor(dataset.edge_feat_dim),
+    graph=TemporalGraph(dataset.num_nodes, edge_feat_dim=dataset.edge_feat_dim, device=device),
+    train_batches=train,
+    val_batches=val,
+    test_batches=test,
+    neg_strategy=RandomNegative(
+        dataset.num_nodes, valid_dst_nodes=dataset.dst[:dataset.train_end].unique().to(device)
+    ),
+    eval_protocol=APEval(),
+    config=TrainConfig(device=device, epochs=1, result_dir="runs/history-link-predictor"),
+    inductive_edges=dataset.inductive_edges,
+)
+
+metrics = engine.train()
+print(f"Test AP: {metrics['ap']:.4f}")
 ```
+
+```bash
+python train_custom.py
+```
+
+The engine moves the model to the configured device, derives training and evaluation histories from the supplied batches, and reports test AP for the best validation epoch. Use `Engine` directly for your class. The YAML runner's `model.name` resolves to entries from `tgengine list-models`.
+
+## Extend the model
+
+- To provide embeddings to task heads, implement `encode(batch)` and return an `EmbeddingBundle`. The base `forward` can score independent source and destination embeddings with a dot product and compute a link-prediction loss. [Model API](api_reference.md)
+- For persistent memory, implement `reset_epoch_state()` to clear it when replaying the training stream, `evolve(src, dst, time, edge_feat)` to update it after an event batch, and `freeze()` and `thaw(state)` to snapshot and restore it around validation and test. [TGN implementation](https://github.com/linkstream-lab/tgengine/blob/main/tgengine/models/tgn.py)
+- For ranking with independently encoded endpoints, set `supports_independent_encode = True` and implement `encode_nodes(neighbors, times)` to return `(N, d_model)` embeddings. Override `encode_query_nodes(nodes, neighbors, times)` if encoding needs node IDs. `score_pairs(src_emb, dst_emb)` must accept `(B, 1 + N_neg, d_model)` inputs and return scores with shape `(B, 1 + N_neg)`. Use the same scoring logic as in training.
 
 ## CUDA Graph training
 
-A model can set `supports_batch_replay = True` when its forward and backward use capture-safe CUDA operations. For a given input shape, execution must follow the same operations and use the same parameters on every step. CPU-side effects in forward run only at capture time. Negative sampling and `evolve()` run for each real batch. If forward reads persistent model state, its tensor storage must stay valid across replays and state updates must preserve event order.
+Set `supports_batch_replay = True` only if the model's forward and backward are CUDA Graph capture-safe. For a fixed input shape, use the same operations and parameter storage each step. Keep per-event state updates in `evolve()`. If the model reads persistent tensors during replay, keep their storage stable across steps.
 
-Set `training.replay_batches=true` in the YAML or CLI to enable replay on a frozen, single-GPU, one-hop graph. With resident features and synchronous preparation the engine can capture preparation and training together. With host edge features the engine prepares each batch online and captures scoring, loss, backward, gradient clipping and Adam. The host route supports synchronous preparation and asynchronous prefetch. A changed input signature takes an eager step. Task heads, AMP, distributed training, compilation and learning-rate warmup use the regular training path. Compare predictions, gradients and optimizer state with eager training across consecutive full batches and a short final batch before declaring a model capture-safe. [Resident tests](../tests/test_feature_batch_replay.py) · [Host tests](../tests/test_prepared_replay.py)
-
-## Checklist
-
-- [ ] `gather_spec` is a class attribute (not instance)
-- [ ] `forward()` returns `ModelOutput` with `pos_score`, `neg_score`, `loss`
-- [ ] Stateful models implement `evolve()`, `freeze()`, `thaw()`
-- [ ] MRR-capable models set `supports_independent_encode = True`
-- [ ] No direct `TemporalGraph` access in `forward()` (use `PreparedBatch` only)
+For compatible single-GPU FP32 runs with one-hop histories, enable `TrainConfig(replay_batches=True)` or `training.replay_batches=true` for a model in the YAML runner. Compare predictions, gradients, and optimizer state against eager training on consecutive full batches and a short final batch. A changed input signature uses eager execution. [Resident features replay tests](https://github.com/linkstream-lab/tgengine/blob/main/tests/test_feature_batch_replay.py) · [Host features replay tests](https://github.com/linkstream-lab/tgengine/blob/main/tests/test_prepared_replay.py)

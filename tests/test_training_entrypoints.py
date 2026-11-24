@@ -6,8 +6,10 @@ from pathlib import Path
 import pytest
 import torch
 
+from tgengine.__main__ import main as cli_main
 from tgengine.core.dataset import TemporalDataset
 from tgengine.engine import Engine
+from tgengine.run import main as legacy_main
 from tgengine.run import train_from_config
 from tgengine.utils import load_config
 
@@ -53,6 +55,66 @@ def test_train_cli_preserves_config_and_history(monkeypatch, dataset, capsys):
     ])
     runpy.run_module("tgengine", run_name="__main__")
     assert "Train and eval:" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("main, prefix, override_flag", [
+    (cli_main, ["tgengine", "train"], []),
+    (cli_main, ["tgengine", "show-config"], []),
+    (legacy_main, ["tgengine.run"], ["--override"]),
+])
+@pytest.mark.parametrize("config, overrides, message", [
+    ("missing/preset", [], "See tgengine list-configs for presets"),
+    ("dygformer/uci", ["training..epochs=1"], "invalid dotted key"),
+    ("dygformer/uci", ["training=1", "training.epochs=2"], "conflicts with another override"),
+])
+def test_train_cli_reports_invalid_input(monkeypatch, main, prefix, override_flag,
+                                         config, overrides, message):
+    args = [*prefix, config, *(override_flag if overrides else []), *overrides]
+    monkeypatch.setattr(sys, "argv", args)
+    with pytest.raises(SystemExit, match=message):
+        main()
+
+
+def test_show_config_round_trips_discovered_preset(monkeypatch, tmp_path, capsys):
+    from tgengine import run
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(sys, "argv", ["tgengine", "--help"])
+    with pytest.raises(SystemExit) as exit_info:
+        cli_main()
+    assert exit_info.value.code == 0
+    assert "show-config" in capsys.readouterr().out
+
+    monkeypatch.setattr(sys, "argv", ["tgengine", "list-configs"])
+    cli_main()
+    preset = "dygformer/uci"
+    assert preset in capsys.readouterr().out.splitlines()
+
+    training_inputs = []
+
+    def capture_training(config):
+        training_inputs.append(config)
+        return {}
+
+    monkeypatch.setattr(run, "train_from_config", capture_training)
+    overrides = ["training.epochs=1", "training.lr=5e-4"]
+    monkeypatch.setattr(sys, "argv", ["tgengine", "show-config", preset, *overrides])
+    cli_main()
+    assert not training_inputs
+
+    output = tmp_path / "my-run.yaml"
+    output.write_text(capsys.readouterr().out)
+    expected = load_config(preset)
+    expected["training"].update(epochs=1, lr=0.0005)
+    assert load_config(output) == expected
+
+    monkeypatch.setattr(sys, "argv", ["tgengine", "show-config", str(output)])
+    cli_main()
+    assert capsys.readouterr().out == output.read_text()
+
+    monkeypatch.setattr(sys, "argv", ["tgengine", "train", str(output)])
+    cli_main()
+    assert training_inputs == [expected]
 
 
 @pytest.mark.parametrize("field", ["model.num_heads", "training.epohcs", "data.rooot",

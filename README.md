@@ -10,7 +10,7 @@
 
 TGEngine is LinkStream Lab’s PyTorch framework for training on continuous-time dynamic graphs. For each timestamped interaction, the engine samples earlier neighbors, gathers their features and prepares a batch for the model. DyGFormer, FreeDyG, GraphMixer, TGN and DyGMamba share the same training entry point.
 
-[中文](README_zh.md) · [Getting started](docs/getting_started.md) · [Performance report](docs/performance_report.md)
+[中文](README_zh.md) · [User documentation](docs/index.md) · [First GPU run](docs/getting_started.md) · [Performance report](docs/performance_report.md)
 
 ## Run your first experiment
 
@@ -32,7 +32,7 @@ The preset runs DyGFormer on CUDA, downloads missing UCI data under `datasets/`,
 | Discover trainable models and dataset presets | `tgengine list-models` and `tgengine list-configs` |
 | Compare architectures on Wikipedia | `tgengine train graphmixer/wikipedia`, then try `freedyg/wikipedia`, `tgn/wikipedia` or `dygformer/wikipedia` |
 | Train a state-space model | `tgengine train dygmamba/tgbl-comment`. The accelerated path requires a compatible CUDA build of [mamba-ssm](https://github.com/state-spaces/mamba). |
-| Use your own training configuration | Copy a [bundled YAML file](tgengine/configs), edit it and run `tgengine train my-run.yaml`. |
+| Use your own training configuration | Run `tgengine show-config dygformer/uci > my-run.yaml`, edit it and run `tgengine train my-run.yaml`. |
 | Implement another architecture | Declare a `GatherSpec` and implement `forward` on a `PreparedBatch`. [Model guide](docs/adding_models.md) |
 
 The same preset and overrides work in Python.
@@ -65,6 +65,6 @@ One epoch on an RTX 4080, with batch size 200 and matched DyGLib comparison sett
 
 ## Project resources
 
-[Data formats and evaluation](docs/getting_started.md) · [Architecture](ARCHITECTURE.md) · [API reference](docs/api_reference.md) · [Examples](examples)
+[Bring your own data](docs/user_data.md) · [Training and evaluation](docs/training.md) · [Architecture](ARCHITECTURE.md) · [API reference](docs/api_reference.md) · [Examples](examples)
 
 [Discussions](https://github.com/linkstream-lab/tgengine/discussions) · [Contributing](CONTRIBUTING.md) · [Security reports](SECURITY.md) · [Software citation](CITATION.cff) · [MIT license](LICENSE)

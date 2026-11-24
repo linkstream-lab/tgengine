@@ -59,7 +59,7 @@ all = [
 
 [project.urls]
 Homepage = "https://github.com/linkstream-lab/tgengine"
-Documentation = "https://github.com/linkstream-lab/tgengine/tree/main/docs"
+Documentation = "https://github.com/linkstream-lab/tgengine/blob/main/docs/index.md"
 Repository = "https://github.com/linkstream-lab/tgengine"
 Issues = "https://github.com/linkstream-lab/tgengine/issues"
 

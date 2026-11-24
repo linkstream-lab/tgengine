@@ -1,11 +1,4 @@
-"""TGEngine CLI entry point.
-
-Usage:
-    python -m tgengine train configs/dygformer/wikipedia.yaml
-    python -m tgengine download wikipedia reddit
-    python -m tgengine list-models
-    python -m tgengine list-datasets
-"""
+"""TGEngine command-line interface."""
 
 from __future__ import annotations
 
@@ -15,12 +8,18 @@ import sys
 
 def cmd_train(args):
     """Run training from a YAML config."""
-    from tgengine.run import train_from_yaml
-    train_from_yaml(args.config, args.overrides)
+    from tgengine.run import _run_config_cli
+
+    _run_config_cli(args.config, args.overrides)
+
+
+def cmd_show_config(args):
+    from tgengine.run import _run_config_cli
+
+    _run_config_cli(args.config, args.overrides, show_config=True)
 
 
 def cmd_download(args):
-    """Download one or more datasets."""
     from tgengine.utils.download import download_dataset, list_available_datasets
 
     if not args.datasets:
@@ -51,7 +50,6 @@ def cmd_list_configs(args):
 
 
 def cmd_list_datasets(args):
-    """List datasets available for auto-download."""
     from tgengine.utils.download import list_datasets_by_family
     families = list_datasets_by_family()
 
@@ -73,6 +71,13 @@ def cmd_list_datasets(args):
     print(f"Or: load_dataset(\"wikipedia\") — downloads automatically.\n")
 
 
+def _add_config_arguments(parser):
+    parser.add_argument("config", help="YAML file path or preset ID from 'tgengine list-configs'")
+    parser.add_argument(
+        "overrides", metavar="KEY=VALUE", nargs="*", help="Override a YAML setting by its dotted key",
+    )
+
+
 def main():
     parser = argparse.ArgumentParser(
         prog="tgengine",
@@ -82,25 +87,33 @@ def main():
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     subparsers = parser.add_subparsers(dest="command")
 
-    # train
-    p_train = subparsers.add_parser("train", help="Train a model from YAML config")
-    p_train.add_argument("config", help="YAML file path or bundled preset from list-configs")
-    p_train.add_argument("overrides", nargs="*", help="Override config values (key=value)")
+    p_train = subparsers.add_parser(
+        "train",
+        help="Train a model from a YAML file or bundled preset",
+        epilog="Example: tgengine train dygformer/uci training.epochs=1",
+    )
+    _add_config_arguments(p_train)
     p_train.set_defaults(func=cmd_train)
 
-    # download
+    p_show = subparsers.add_parser(
+        "show-config",
+        help="Print training YAML with overrides applied",
+        description="Print the merged training YAML without starting a run.",
+        epilog="Example: tgengine show-config dygformer/uci training.epochs=1 > my-run.yaml",
+    )
+    _add_config_arguments(p_show)
+    p_show.set_defaults(func=cmd_show_config)
+
     p_dl = subparsers.add_parser("download", help="Download datasets")
     p_dl.add_argument("datasets", nargs="*", help="Dataset names (e.g., wikipedia reddit)")
     p_dl.add_argument("--dest", default="datasets", help="Destination directory")
     p_dl.set_defaults(func=cmd_download)
 
-    # list-models
     p_lm = subparsers.add_parser("list-models", help="List available models")
     p_lm.set_defaults(func=cmd_list_models)
 
     subparsers.add_parser("list-configs", help="List bundled training presets").set_defaults(func=cmd_list_configs)
 
-    # list-datasets
     p_ld = subparsers.add_parser("list-datasets", help="List downloadable datasets")
     p_ld.set_defaults(func=cmd_list_datasets)
 

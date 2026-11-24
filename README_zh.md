@@ -10,7 +10,7 @@
 
 TGEngine 是 LinkStream Lab 开发的连续时间动态图训练框架，基于 PyTorch。对于每个带时间戳的交互事件，引擎采样此前发生的邻居交互、读取特征，再将批次交给模型。DyGFormer、FreeDyG、GraphMixer、TGN 和 DyGMamba 共用同一个训练入口。
 
-[English](README.md) · [入门指南](docs/getting_started.md) · [性能报告](docs/performance_report.md)
+[English](README.md) · [用户文档](docs/index.md) · [首次 GPU 训练](docs/getting_started.md) · [性能报告](docs/performance_report.md)
 
 ## 运行第一个实验
 
@@ -32,7 +32,7 @@ tgengine train dygformer/uci training.epochs=1 training.result_dir=runs/uci
 | 查找可训练模型和预设 | `tgengine list-models` 和 `tgengine list-configs` |
 | 在 Wikipedia 上比较架构 | 运行 `tgengine train graphmixer/wikipedia`，或换成 `freedyg/wikipedia`、`tgn/wikipedia`、`dygformer/wikipedia`。 |
 | 训练状态空间模型 | `tgengine train dygmamba/tgbl-comment`。加速路径需要与 CUDA 匹配的 [mamba-ssm](https://github.com/state-spaces/mamba)。 |
-| 自定义实验配置 | 复制一份[内置 YAML](tgengine/configs)，修改后运行 `tgengine train my-run.yaml`。 |
+| 自定义实验配置 | 运行 `tgengine show-config dygformer/uci > my-run.yaml`，修改后运行 `tgengine train my-run.yaml`。 |
 | 接入新架构 | 用 `GatherSpec` 声明所需历史和特征，通过 `forward` 处理 `PreparedBatch`。[模型开发指南](docs/adding_models.md) |
 
 Python 入口也接受同一套预设和覆盖参数。
