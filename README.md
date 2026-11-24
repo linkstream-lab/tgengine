@@ -45,7 +45,7 @@ metrics = train_from_yaml("dygformer/uci", overrides=["training.epochs=1"])
 
 ## GPU execution and validation
 
-We strongly recommend an NVIDIA GPU for training acceptance and performance measurements. The native CUDA extension implements one-hop and two-hop recent-neighbor sampling, shared-neighbor counts, and per-position co-occurrence frequencies. Triton covers additional sampling and feature-gather paths. Negative sampling uses PyTorch tensor operations. Mamba acceleration depends on its upstream extension. Prefetching and feature placement can improve throughput independently of a new kernel. [GPU acceptance commands](CONTRIBUTING.md#gpu-acceptance)
+We strongly recommend an NVIDIA GPU for training acceptance and performance measurements. TGEngine provides GPU operations for causal neighbor sampling, exact time-window statistics, co-occurrence counts, streaming history updates and historical negative sampling. Mamba uses its upstream CUDA extension. [Temporal operator API](docs/api_reference.md#time-window-queries) · [GPU acceptance commands](CONTRIBUTING.md#gpu-acceptance)
 
 ## Training when edge features exceed GPU memory
 

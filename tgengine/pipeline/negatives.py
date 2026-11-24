@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from copy import copy
 from typing import Optional
 
 import numpy as np
@@ -9,13 +10,19 @@ from torch import Tensor
 
 from tgengine.core.batch import NeighborData
 from tgengine.core.temporal_graph import TemporalGraph
+from tgengine.pipeline.negative_kernels import sample_historical_multi
+
+
+def _check_num_negatives(num_negatives: int) -> None:
+    if type(num_negatives) is not int or num_negatives < 1:
+        raise ValueError("num_negatives must be a positive integer")
 
 
 class HistoricalNegPool:
     """Per-source reservoir over ingested interactions, including repeated edges.
 
     Each event has the same marginal probability of selection for its source.
-    Storage is O(num_nodes * pool_size). Sampling reads O(batch_size) slots.
+    Storage is O(num_nodes * pool_size). Sampling reads one slot per draw.
 
     Usage:
         pool = HistoricalNegPool(num_nodes, pool_size=512, device="cuda")
@@ -28,6 +35,8 @@ class HistoricalNegPool:
     PADDING: int = -1
 
     def __init__(self, num_nodes: int, pool_size: int = 512, device: str = "cuda"):
+        if type(pool_size) is not int or pool_size < 1:
+            raise ValueError("pool_size must be a positive integer")
         self.num_nodes = num_nodes
         self.pool_size = pool_size
         self.device = torch.device(device)
@@ -90,12 +99,15 @@ class HistoricalNegPool:
         ones = torch.ones(n, dtype=torch.int64, device=device)
         self._count.scatter_add_(0, s_src, ones)
 
-    def sample(self, src: Tensor) -> Tensor:
-        """Sample one random historical negative per src. O(B) GPU gather.
+    def sample(self, src: Tensor, num_negatives: int = 1) -> Tensor:
+        """Sample historical destinations with replacement for each source.
 
-        Uniformly draws from all valid pool slots for each src node.
-        Falls back to random sampling for nodes with no history.
+        Returns (B,) for one negative or (B, num_negatives) otherwise.
+        Falls back to uniform random nodes when no historical sample is available.
         """
+        _check_num_negatives(num_negatives)
+        if num_negatives > 1:
+            return sample_historical_multi(src, self._pool, self._count, num_negatives)
         device = src.device
         sources = src.long()
         valid_counts = self._count[sources].clamp(max=self.pool_size)
@@ -160,20 +172,35 @@ class HistoricalNegative(NegativeStrategy):
     """Per-src GPU-resident historical negative sampling.
 
     Uses reservoir sampling so every historical (src, dst) edge has equal
-    probability of being in the pool. Sampling is O(B) GPU gather.
+    probability of being in the pool. Sampling returns one or more destinations
+    per source without updating the reservoir.
     Call update(src, dst) alongside graph.advance() for every training batch.
     """
 
-    def __init__(self, num_nodes: int, pool_size: int = 512, device: str = "cuda"):
+    def __init__(self, num_nodes: int, pool_size: int = 512, device: str = "cuda",
+                 *, num_negatives: int = 1):
+        _check_num_negatives(num_negatives)
         self._pool = HistoricalNegPool(num_nodes, pool_size=pool_size, device=device)
         self.num_nodes = num_nodes
+        self.num_negatives = num_negatives
+
+    def reset_epoch_state(self):
+        """Restart the chronological pass with no previously ingested events."""
+        self._pool._count.zero_()
+
+    def with_num_negatives(self, num_negatives: int) -> HistoricalNegative:
+        """Create a sampling strategy that shares this reservoir."""
+        _check_num_negatives(num_negatives)
+        strategy = copy(self)
+        strategy.num_negatives = num_negatives
+        return strategy
 
     def update(self, src: Tensor, dst: Tensor) -> None:
         self._pool.update(src, dst)
 
     def sample(self, src: Tensor, dst: Tensor, time: Tensor, graph: TemporalGraph,
                edge_indices: Optional[Tensor] = None) -> Tensor:
-        return self._pool.sample(src)
+        return self._pool.sample(src, self.num_negatives)
 
 
 class InductiveNegative(NegativeStrategy):

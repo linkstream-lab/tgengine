@@ -334,3 +334,15 @@ scripts/run_mamba.sh -m tgengine train configs/dygmamba/tgbl-comment.yaml data.r
 ```
 
 This configuration evaluates AP with random negatives. The official tgbl-comment benchmark uses fixed negatives and MRR. Memory and throughput measurements are reported in [the performance report](performance_report.md).
+
+## Train with time windows
+
+Apply one-hop window sampling to a sequence model, or request exact statistics as inputs to the feature MLP. These examples assume timestamps in seconds.
+
+```bash
+tgengine train dygformer/reddit training.device=cuda sampling.window=86400 sampling.strategy=uniform
+tgengine train feature_mlp/reddit training.device=cuda 'model.time_windows=[3600,86400,604800]'
+tgengine train feature_mlp/reddit training.device=cuda negative_sampling.name=historical negative_sampling.num_negatives=8
+```
+
+Use `sampling.strategy=recent` to take the most recent K within the window. `model.time_windows` counts every eligible incidence. Historical negatives sample destinations with replacement from the per-source reservoir of ingested batches and draw uniformly over nodes for an empty reservoir. The training loss uses all requested negatives. AP evaluation draws one negative per positive. The reservoir starts fresh on the next training pass. It uses approximately `num_nodes * (4 * pool_size + 8)` bytes on the selected device. Size the pool for the dataset's node ID range before enabling historical negatives on a large graph. A previously observed destination can also be the current positive destination. [Python APIs and output shapes](api_reference.md#time-window-queries)

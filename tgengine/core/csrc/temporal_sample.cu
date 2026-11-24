@@ -1,6 +1,7 @@
 #include <torch/extension.h>
 #include <cuda.h>
 #include <cuda_runtime.h>
+#include <optional>
 
 // ============================================================================
 // Kernel 1: Fused temporal neighbor sampling (1-hop)
@@ -543,6 +544,12 @@ std::vector<torch::Tensor> co_occurrence_freq_cuda(
 }
 
 
+std::vector<torch::Tensor> indexed_window_aggregates_cuda(
+    const torch::Tensor&, const torch::Tensor&, const torch::Tensor&, const torch::Tensor&,
+    const torch::Tensor&, const std::optional<torch::Tensor>&, const torch::Tensor&,
+    const torch::Tensor&, const std::optional<torch::Tensor>&, const std::vector<double>&
+);
+
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
     m.def("temporal_recent_k", &temporal_recent_k_cuda,
           "Fused 1-hop temporal neighbor sampling (CUDA)");
@@ -552,4 +559,6 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
           "Co-neighbor counting between src/dst pairs (CUDA)");
     m.def("co_occurrence_freq", &co_occurrence_freq_cuda,
           "Co-occurrence frequency vectors for DyGFormer (CUDA)");
+    m.def("indexed_window_aggregates", &indexed_window_aggregates_cuda,
+          "Statistics for nested indexed-history time windows (CUDA)");
 }

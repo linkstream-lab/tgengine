@@ -17,7 +17,7 @@ from tgengine.core.temporal_graph import TemporalGraph
 from tgengine.models.base import EmbeddingBundle, ModelOutput, TemporalModel
 from tgengine.pipeline import DataPipeline
 from tgengine.pipeline.async_pipeline import AsyncDataPipeline
-from tgengine.pipeline.negatives import NegativeStrategy, RandomNegative
+from tgengine.pipeline.negatives import HistoricalNegative, NegativeStrategy, RandomNegative
 from tgengine.tasks.base import TaskHead
 from tgengine.utils.logging import TrainLogger, validate_config
 
@@ -147,7 +147,11 @@ class Engine:
         self.val_batches = val_batches
         self.test_batches = test_batches
         self.neg_strategy = neg_strategy
-        self.eval_neg_strategy = eval_neg_strategy or neg_strategy
+        if eval_neg_strategy is None:
+            eval_neg_strategy = neg_strategy
+            if isinstance(neg_strategy, HistoricalNegative) and neg_strategy.num_negatives > 1:
+                eval_neg_strategy = neg_strategy.with_num_negatives(1)
+        self.eval_neg_strategy = eval_neg_strategy
         self.config = config
         self.inductive_edges = inductive_edges
 
@@ -190,6 +194,7 @@ class Engine:
         )
         self._replay_batches = self._prepared_replay_batches or (
             can_replay and graph.supports_topology_replay and not use_prefetch
+            and not (model.gather_spec.neighbors.strategy == "uniform" and model.gather_spec.neighbors.k > 1024)
         )
         self._skip_empty_histories = False
         if (config.skip_empty_histories and self._replay_batches and not self._prepared_replay_batches
@@ -413,10 +418,9 @@ class Engine:
         from tgengine.tasks.anomaly import AnomalyDetectionHead
 
         src = bundle.src
-        src_for_neg = bundle.src_for_neg if bundle.src_for_neg is not None else bundle.src
 
         if isinstance(head, LinkPredHead):
-            return head(src, src_emb=src, dst_emb=bundle.dst, neg_emb=bundle.neg)
+            return head(src, src_emb=src, dst_emb=bundle.dst, neg_emb=bundle.neg, neg_src_emb=bundle.src_for_neg)
 
         if isinstance(head, (EdgeClassificationHead, EdgeBinaryClassificationHead, EdgeRegressionHead)):
             return head(src, labels=prepared.edge_labels, dst_emb=bundle.dst)
@@ -507,6 +511,8 @@ class Engine:
             self._current_epoch = epoch
             self.logger.epoch_start()
             self._raw_model.reset_epoch_state()
+            if epoch > 1 and isinstance(self.neg_strategy, HistoricalNegative):
+                self.neg_strategy.reset_epoch_state()
 
             try:
                 train_loss = self._train_epoch()
@@ -652,7 +658,9 @@ class Engine:
             and isinstance(self.graph, IndexedHistory)
             and self.graph.uses_host_edge_features
         )
-        if host_prefetch or self._prepared_replay_batches:
+        ordered_negatives = (self.async_pipeline is not None and isinstance(self.neg_strategy, HistoricalNegative)
+                             and self.neg_strategy.num_negatives > 1)
+        if host_prefetch or self._prepared_replay_batches or ordered_negatives:
             total_loss = self._train_epoch_sync(self.async_pipeline)
         elif self.async_pipeline is not None:
             try:

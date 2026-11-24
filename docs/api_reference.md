@@ -18,6 +18,32 @@ GPU-resident temporal graph with CSR storage + ring buffer.
 | `snapshot() -> state` | Capture current state |
 | `restore(state)` | Restore to a previous state |
 
+### Time-window queries
+
+Build an immutable index once for repeated queries. The training view contains training edges. The evaluation view also includes held-out history. Each query only sees events in `[cutoff - width, cutoff)`. Supply widths in the same units as the dataset timestamps.
+
+```python
+import torch
+from tgengine import IndexedHistory, load_dataset
+
+events = load_dataset("reddit", "datasets", load_features=False)
+train, evaluation, batches = IndexedHistory.from_dataset(events, 200, 0, "cuda")
+batch = batches[0][len(batches[0]) // 2]
+stats = train.window_aggregates(batch.src, batch.time, [3600, 86400], partners=batch.dst)
+rows = train.sample_window(batch.src, batch.time, 86400, 128, strategy="uniform",
+                           generator=torch.Generator(device="cuda").manual_seed(42))
+neighbors = train.neighbors_from_rows(batch.src, rows)
+```
+
+- `counts`, `latest_age` and optional `partner_counts` have shape `[queries, windows]`. Counts cover all incidences in each interval, independently of K. An empty window has count and age zero.
+- `sample_window` returns event-table row indices in chronological order, left-padded with `-1`. Pass `strategy="recent"` for the most recent K, or `"uniform"` to sample up to K incidences without replacement. Row indices refer to the index’s event table, which may reorder input rows when it constructs the splits. The two directed incidences of a self-loop share one event row. Uniform sampling uses a GPU kernel for K up to 1024.
+- `neighbors_from_rows` accepts rows returned by the index. To also gather edge attributes, load the dataset with features and pass `events.edge_feat_dim` as the index width. The index uses its configured placement and INT8 scale when materializing neighbors.
+- Custom models can set `GatherSpec(time_windows=(3600, 86400))`. The pipeline returns `batch.pair_window_features` in positive-pair then flattened negative-pair order. The remaining axes are endpoint (source, target), window, and statistic (count, latest age, interactions with the other endpoint). Use `NeighborSpec(for_nodes=())` when only the statistics are needed.
+
+### Streaming history
+
+For a live stream, call `TemporalGraph.recent` before `advance` to train on the current batch, then append it. Static CSR history is retained alongside a bounded per-node ring of newly ingested incidences. On supported GPU inputs, the framework selects the final event positions before reading wide features. Equal timestamps retain insertion order within each storage tier, with CSR entries preceding ring entries. `overflow_size` controls how many recent additions each node retains.
+
 ### `tgengine.GatherSpec(neighbors=NeighborSpec(k=32))`
 
 Static declaration of a model's data requirements.

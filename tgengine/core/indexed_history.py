@@ -7,7 +7,7 @@ import numpy as np
 import torch
 from torch.nn.functional import pad
 
-from . import kernels
+from . import kernels, time_windows
 from .batch import NeighborData, RawBatch
 from .edge_encoding import decode_features, validate_edge_feature_encoding
 from .host_feature_cache import HostFeatureCache
@@ -152,7 +152,10 @@ def _history_offsets(counts, dtype):
 
 
 def _event_table(ds, scale):
-    table = ds.src, ds.dst, ds.time, ds.edge_feat
+    features = ds.edge_feat
+    if features is None:
+        features = torch.empty((ds.num_edges, 0), dtype=torch.float32)
+    table = ds.src, ds.dst, ds.time, features
     extra = ds.inductive_edges
     if extra is None:
         return table
@@ -160,10 +163,10 @@ def _event_table(ds, scale):
         raise ValueError("Inductive edges must use the same edge_feature_scale as the dataset")
     extra_src, extra_dst, extra_time = (extra[name] for name in ("src", "dst", "time"))
     extra_features = extra["edge_feat"]
-    shape = (extra_src.numel(), ds.edge_feat_dim)
+    shape = (extra_src.numel(), features.shape[1])
     if extra_features is None:
-        extra_features = ds.edge_feat.new_zeros(shape)
-    elif extra_features.shape != shape or extra_features.dtype != ds.edge_feat.dtype:
+        extra_features = features.new_zeros(shape)
+    elif extra_features.shape != shape or extra_features.dtype != features.dtype:
         raise ValueError("Inductive edge features must match the dataset width and dtype")
     if extra_src.numel() == 0:
         return table
@@ -178,8 +181,8 @@ class IndexedHistory(TemporalGraph):
                      host_feature_cache_bytes=0):
         if ds.node_labels is not None or ds.edge_labels is not None:
             raise ValueError("Indexed history requires contiguous unlabeled event splits")
-        if ds.edge_feat is None or width < ds.edge_feat_dim:
-            raise ValueError("Indexed history requires edge features and a sufficient output width")
+        if width < ds.edge_feat_dim or (ds.edge_feat is None and width != 0):
+            raise ValueError("Indexed history requires a sufficient edge feature width")
         if edge_feature_device not in ("auto", "cpu", "device"):
             raise ValueError("edge_feature_device must be 'auto', 'cpu' or 'device'")
         if host_feature_transfer not in ("dense", "unique"):
@@ -194,7 +197,8 @@ class IndexedHistory(TemporalGraph):
             raise ValueError("edge_feature_scale must match the dataset encoding")
         if edge_feature_scale is not None:
             edge_feature_scale = validate_edge_feature_encoding(
-                "int8" if ds.edge_feat.dtype == torch.int8 else None, edge_feature_scale,
+                "int8" if ds.edge_feat is not None and ds.edge_feat.dtype == torch.int8 else None,
+                edge_feature_scale,
             )
         if not ds.num_edges:
             raise ValueError("Indexed history requires nonempty events")
@@ -318,8 +322,38 @@ class IndexedHistory(TemporalGraph):
         first_rows = self.rows[starts.clamp_max(self.rows.numel() - 1)].long()
         return valid & (counts > 0) & (self.table[2][first_rows] < times)
 
+    def window_aggregates(self, nodes, times, widths, *, partners=None):
+        """Return counts and latest age in each [time - width, time) interval.
+
+        Empty intervals have age zero. Partner counts are returned when partners
+        are supplied. A self-loop contributes two incidences.
+        """
+        return time_windows.aggregate(self, nodes, times, widths, partners)
+
+    def sample_window(self, nodes, times, width, k, *, strategy="recent", generator=None):
+        """Return right-aligned event rows in CSR order with -1 padding.
+
+        Sampling is over incidences in [time - width, time). A self-loop has two
+        incidences that share an event row. Uniform sampling selects incidences
+        without replacement.
+        """
+        return time_windows.sample(self, nodes, times, width, k, strategy, generator)
+
+    def neighbors_from_rows(self, nodes, event_rows, *, include_edge_feat=True):
+        """Materialize indexed neighbors and features from sampled event rows."""
+        if nodes.ndim != 1 or event_rows.ndim != 2 or event_rows.shape[0] != nodes.numel():
+            raise ValueError("event_rows must have one row per query node")
+        if event_rows.dtype not in (torch.int32, torch.int64):
+            raise ValueError("event_rows must contain int32 or int64 row IDs")
+        if nodes.device != self.table[0].device or event_rows.device != nodes.device:
+            raise ValueError("queries must be on the indexed history device")
+        mask = event_rows >= 0
+        safe = event_rows.long().clamp_min(0)
+        timestamps = self.table[2][safe].masked_fill(~mask, 0)
+        return self._neighbors_from_rows(nodes, event_rows, safe, timestamps, mask, include_edge_feat)
+
     def recent(self, nodes, times, k, *, include_edge_feat=True):
-        src, dst, event_time, features = self.table
+        _, _, event_time, features = self.table
         width = self.edge_feat_dim if include_edge_feat else 0
         if (nodes.is_cuda and kernels.HAS_TRITON and features.device == nodes.device
                 and 0 < k <= 1024 and not features.requires_grad):
@@ -351,9 +385,15 @@ class IndexedHistory(TemporalGraph):
             ts = event_time[safe].masked_fill(~mask, 0)
             if host_features and self.host_feature_transfer == "unique":
                 event_rows = event_rows.masked_fill(~mask, -1)
+        return self._neighbors_from_rows(nodes, event_rows, safe, ts, mask, include_edge_feat)
+
+    def _neighbors_from_rows(self, nodes, event_rows, safe, ts, mask, include_edge_feat):
+        src, dst, _, features = self.table
         neighbors = torch.where(src[safe] == nodes[:, None], dst[safe], src[safe])
         neighbors = neighbors.int().masked_fill(~mask, self.PADDING_ID)
-        if host_features:
+        if not include_edge_feat or (self.edge_feat_dim == 0 and not features.requires_grad):
+            values = features.new_empty((*mask.shape, 0), device=nodes.device)
+        elif features.device != nodes.device:
             if self.host_feature_transfer == "unique":
                 values = _unique_host_features(features, event_rows, mask, self.edge_feat_dim,
                                                self.edge_feature_scale,
@@ -362,8 +402,6 @@ class IndexedHistory(TemporalGraph):
             packed = _transfer_feature_rows(features, safe.reshape(-1).cpu(), nodes.device)
             values = packed.reshape(*mask.shape, features.shape[1])
             values = _pad_features(values.masked_fill_(~mask.unsqueeze(-1), 0), self.edge_feat_dim)
-        elif include_edge_feat:
-            values = _pad_features(features[safe].masked_fill(~mask.unsqueeze(-1), 0), self.edge_feat_dim)
         else:
-            values = features.new_empty((*mask.shape, 0), device=nodes.device)
+            values = _pad_features(features[safe].masked_fill(~mask.unsqueeze(-1), 0), self.edge_feat_dim)
         return NeighborData(neighbors, ts, decode_features(values, self.edge_feature_scale), mask)

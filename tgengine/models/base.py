@@ -53,7 +53,7 @@ class EmbeddingBundle:
     """Node embeddings produced by a model's encode() step.
 
     For independent-encode models (GraphMixer, TGN, DyGMamba):
-        src, dst, neg are all (B, d_model).
+        src and dst are (B, d_model). neg is (B, d_model) or (B, M, d_model).
 
     For pair-dependent models (DyGFormer, FreeDyG) where src representation
     changes depending on who it's paired with:

@@ -11,11 +11,13 @@ from __future__ import annotations
 import argparse
 import inspect
 import math
+from dataclasses import replace
 from pathlib import Path
 from time import perf_counter
 from typing import Any
 
 import torch
+import yaml
 
 from tgengine.utils import load_config, merge_config, seed_everything
 from tgengine.utils.logging import check_gpu_memory, validate_config
@@ -74,8 +76,10 @@ def _build_neg_strategy(cfg: dict, dataset_info: dict, device: str):
         return InBatchNegative(num_nodes, mix_random=mix_random,
                                valid_dst_nodes=valid_dst)
     elif name == "historical":
-        pool_size = cfg.get("pool_size", 512)
-        return HistoricalNegative(num_nodes, pool_size=pool_size, device=device)
+        return HistoricalNegative(
+            num_nodes, pool_size=cfg.get("pool_size", 512), device=device,
+            num_negatives=cfg.get("num_negatives", 1),
+        )
     else:
         raise ValueError(f"Unknown neg strategy: {name}")
 
@@ -113,7 +117,7 @@ def train_from_config(cfg: dict) -> dict[str, float]:
     from tgengine.engine import Engine, TrainConfig
     from tgengine.engine.feature_placement import auto_host_transfer, configure_feature_cache, training_reserve
 
-    _check_keys("config", cfg, {"data", "model", "training", "negative_sampling", "eval"})
+    _check_keys("config", cfg, {"data", "model", "training", "negative_sampling", "sampling", "eval"})
     for section, options in cfg.items():
         if not isinstance(options, dict):
             raise ValueError(f"{section} must be a mapping")
@@ -151,6 +155,9 @@ def train_from_config(cfg: dict) -> dict[str, float]:
         raise ValueError("data.training_reserve_gib must be a finite nonnegative number")
     compact_supported = cls.supports_compact_edge_features and (columns is not None or scale is not None)
 
+    sampling = cfg.get("sampling", {})
+    _check_keys("sampling", sampling, {"window", "strategy"})
+
     train_cfg = cfg.get("training", {})
     _check_keys("training", train_cfg, inspect.signature(TrainConfig).parameters)
     config = TrainConfig(**train_cfg)
@@ -160,10 +167,15 @@ def train_from_config(cfg: dict) -> dict[str, float]:
 
     neg_cfg = cfg.get("negative_sampling", {})
     neg_name = neg_cfg.get("name", "random")
-    neg_options = {"random": (), "historical": ("pool_size",), "in_batch": ("mix_random",)}
+    neg_options = {
+        "random": (), "historical": ("pool_size", "num_negatives"), "in_batch": ("mix_random",),
+    }
     if neg_name not in neg_options:
         raise ValueError(f"Unknown negative_sampling.name: {neg_name}")
     _check_keys("negative_sampling", neg_cfg, ("name", *neg_options[neg_name]))
+    num_negatives = neg_cfg.get("num_negatives", 1)
+    if type(num_negatives) is not int or num_negatives < 1:
+        raise ValueError("negative_sampling.num_negatives must be a positive integer")
     eval_cfg = cfg.get("eval", {})
     eval_options = {"ap": ("include_auc",), "three_way": (), "mrr": ()}
     eval_name = eval_cfg.get("name", "ap")
@@ -226,6 +238,11 @@ def train_from_config(cfg: dict) -> dict[str, float]:
     if using_cuda and name == "dygmamba":
         model_cfg.setdefault("batch_endpoints", True)
     model = cls(**model_cfg)
+    if sampling:
+        if model.gather_spec.time_windows and not model.gather_spec.neighbors.for_nodes:
+            raise ValueError("sampling controls neighbor sequences; this model uses only model.time_windows")
+        neighbors = replace(model.gather_spec.neighbors, **sampling)
+        model.gather_spec = replace(model.gather_spec, neighbors=neighbors)
     neg_strategy = _build_neg_strategy(neg_cfg, dataset_info, device)
     if compact and ds.edge_feat_dim < width:
         model.compact_edge_width = ds.edge_feat_dim
@@ -235,7 +252,8 @@ def train_from_config(cfg: dict) -> dict[str, float]:
     cache_trial = None
     indexable = (ds.edge_feat is not None and ds.num_edges > 0
                  and ds.node_labels is None and ds.edge_labels is None)
-    indexed = (columns is not None or feature_device != "auto" or
+    needs_window_index = bool(model.gather_spec.time_windows or model.gather_spec.neighbors.window is not None)
+    indexed = (needs_window_index or columns is not None or feature_device != "auto" or
                (indexable and (using_cuda or scale is not None or "edge_feature_device" in data_cfg)))
     if not indexed:
         if scale is not None and feature_device == "auto":
@@ -330,6 +348,8 @@ def _parse_overrides(override_strs: list[str]) -> dict:
             parsed_val = True
         elif val.lower() in ("false", "no"):
             parsed_val = False
+        elif val.startswith("[") and val.endswith("]"):
+            parsed_val = yaml.safe_load(val)
         elif val.lower() in ("null", "none"):
             parsed_val = None
         else:

@@ -8,6 +8,7 @@ from torch import Tensor
 
 from .batch import NeighborData, RawBatch
 from . import kernels as _kernels
+from .stream_kernels import append_ring, stream_recent
 from .kernels import (
     cuda_temporal_recent_k, cuda_temporal_recent_2hop, cuda_co_neighbor_count,
     triton_temporal_recent_k, _ensure_cuda_ext,
@@ -114,14 +115,28 @@ class TemporalGraph:
                 time=time.to("cpu", copy=True), edge_feat=None if edge_feat is None else edge_feat.cpu(),
             ))
         else:
-            if edge_feat is None:
-                edge_feat = torch.zeros((B, self.edge_feat_dim), device=self.device)
             self._ensure_overflow()
-            all_from = torch.cat([src, dst])
-            all_to = torch.cat([dst, src])
-            all_time = torch.cat([time, time])
-            all_feat = torch.cat([edge_feat, edge_feat])
-            self._append_overflow(all_from, all_to, all_time, all_feat)
+            if (B and self._use_triton and _kernels.HAS_TRITON and self._ov_ids.is_cuda
+                    and 0 < self.overflow_size and self.edge_feat_dim <= 512
+                    and src.device == dst.device == time.device == self._ov_ids.device
+                    and src.dtype in (torch.int32, torch.int64) and dst.dtype == src.dtype
+                    and src.ndim == dst.ndim == time.ndim == 1
+                    and src.shape == dst.shape == time.shape
+                    and not (time.requires_grad or self._ov_times.requires_grad or self._ov_feats.requires_grad)
+                    and (edge_feat is None or (
+                        edge_feat.device == self._ov_feats.device and edge_feat.dtype == self._ov_feats.dtype
+                        and edge_feat.shape == (B, self.edge_feat_dim) and not edge_feat.requires_grad
+                    ))):
+                append_ring(src, dst, time, edge_feat, self._ov_ids, self._ov_times,
+                            self._ov_feats, self._ov_write_pos)
+            else:
+                if edge_feat is None:
+                    edge_feat = torch.zeros((B, self.edge_feat_dim), device=self.device)
+                all_from = torch.cat([src, dst])
+                all_to = torch.cat([dst, src])
+                all_time = torch.cat([time, time])
+                all_feat = torch.cat([edge_feat, edge_feat])
+                self._append_overflow(all_from, all_to, all_time, all_feat)
 
         self._num_edges += B
 
@@ -198,6 +213,19 @@ class TemporalGraph:
         device = self.device
 
         features = self._nbr_feats if include_edge_feat else self._nbr_feats[:, :0]
+        if k == 0:
+            return self._empty_neighbor_data(N, k, device, features.size(1))
+
+        if (self._use_triton and _kernels.HAS_TRITON and self._ov_ids is not None
+                and self._ov_ids.is_cuda and N > 0 and 0 < k <= 1024 and 0 < self.overflow_size <= 1024
+                and nodes.device == times.device == self._ov_ids.device
+                and nodes.dtype in (torch.int32, torch.int64)
+                and nodes.shape == times.shape and nodes.ndim == 1
+                and not (self._nbr_times.requires_grad or self._ov_times.requires_grad)):
+            return stream_recent(
+                self._offsets, self._nbr_ids, self._nbr_times, features,
+                self._ov_ids, self._ov_times, self._ov_feats, self._ov_write_pos, nodes, times, k,
+            )
 
         if (self._use_triton and N > 0 and device.type == "cuda"
                 and (_kernels.HAS_TRITON or self._native_stream_available())):
@@ -319,9 +347,11 @@ class TemporalGraph:
         all_feats = torch.cat([csr_feats, ov_feats], dim=1)
         all_mask = torch.cat([csr_mask, ov_valid], dim=1)
 
-        sort_times = all_times.masked_fill(~all_mask, -float('inf'))
-        latest = sort_times.argsort(dim=1, stable=True)[:, -k:]
-        out_mask = all_mask.gather(1, latest)
+        sort_times = all_times.masked_fill(~all_mask, float("inf"))
+        order = sort_times.argsort(dim=1, stable=True)
+        positions = all_mask.sum(dim=1, keepdim=True) - k + torch.arange(k, device=self.device)
+        latest = order.gather(1, positions.clamp_min(0))
+        out_mask = positions >= 0
         out_ids = all_ids.gather(1, latest).masked_fill(~out_mask, self.PADDING_ID)
         out_times = all_times.gather(1, latest).masked_fill(~out_mask, 0.0)
         out_feats = all_feats.gather(1, latest.unsqueeze(-1).expand(-1, -1, csr_feats.size(-1)))

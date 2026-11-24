@@ -9,9 +9,10 @@ class NeighborSpec:
 
     k: int = 32
     k2: int = 0  # 2nd-hop neighbor count; 0 disables 2-hop
-    strategy: str = "recency"  # recency | uniform | time_weighted
+    strategy: str = "recency"
     include_edge_feat: bool = True
     for_nodes: tuple[str, ...] = ("src", "dst", "neg")
+    window: float | None = None
 
     @property
     def hops(self) -> int:
@@ -30,3 +31,4 @@ class GatherSpec:
     neighbors: NeighborSpec = field(default_factory=NeighborSpec)
     co_occurrence: bool = False
     memory: bool = False
+    time_windows: tuple[float, ...] = ()

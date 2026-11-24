@@ -8,6 +8,8 @@ from .core.mixed_dataset import MixedDataset
 from .utils.download import download_dataset, list_available_datasets, list_datasets_by_family, set_proxy
 from .utils import prepare_ranking_negs
 from .core.gather_spec import GatherSpec, NeighborSpec
+from .core.indexed_history import IndexedHistory
+from .core.time_windows import WindowAggregates
 from .core.temporal_graph import TemporalGraph
 from .engine import (
     APEval,
@@ -70,6 +72,8 @@ from .pipeline.negatives import (
 __all__ = [
     # core
     "GatherSpec",
+    "IndexedHistory",
+    "WindowAggregates",
     "NeighborData",
     "NeighborSpec",
     "PreparedBatch",

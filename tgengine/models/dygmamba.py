@@ -51,21 +51,24 @@ class DyGMamba(TemporalModel):
         )
 
     def encode(self, batch: PreparedBatch) -> EmbeddingBundle:
+        multi_neg = batch.neg.ndim == 2
+        neg_times = batch.time.repeat_interleave(batch.neg.size(1)) if multi_neg else batch.time
         histories = (batch.src_neighbors, batch.dst_neighbors, batch.neg_neighbors)
+        sizes = (batch.batch_size, batch.batch_size, neg_times.size(0))
         if (
             self.batch_endpoints and self.encoder._has_mamba
             and batch.time.is_cuda and batch.batch_size > 0
             and batch.src_neighbors is not None
             and all(
-                history is not None and history.batch_size == batch.batch_size
+                history is not None and history.batch_size == size
                 and history.seq_len == batch.src_neighbors.seq_len
-                for history in histories
+                for history, size in zip(histories, sizes, strict=True)
             )
         ):
             timestamps = torch.cat([history.timestamps for history in histories])
             features = torch.cat([history.edge_feats for history in histories])
             mask = torch.cat([history.mask for history in histories])
-            queries = batch.time.repeat(len(histories))
+            queries = torch.cat((batch.time, batch.time, neg_times))
             selection = batch.history_selection
             if selection is None:
                 encoded = self._encode_history(timestamps, features, mask, queries)
@@ -77,18 +80,21 @@ class DyGMamba(TemporalModel):
                 encoded = compact.new_zeros((timestamps.shape[0], compact.shape[-1])).index_copy(
                     0, selection, compact,
                 )
-            src, dst, neg = encoded.split(batch.batch_size)
-            return EmbeddingBundle(src=src, dst=dst, neg=neg)
+            src, dst, neg = encoded.split(sizes)
+        else:
+            src = self._encode_neighbors(batch.src_neighbors, batch.time)
+            dst = self._encode_neighbors(batch.dst_neighbors, batch.time)
+            neg = self._encode_neighbors(batch.neg_neighbors, neg_times)
 
-        src = self._encode_neighbors(batch.src_neighbors, batch.time)
-        dst = self._encode_neighbors(batch.dst_neighbors, batch.time)
-        neg = self._encode_neighbors(batch.neg_neighbors, batch.time)
+        if multi_neg:
+            neg = neg.unflatten(0, batch.neg.shape)
         return EmbeddingBundle(src=src, dst=dst, neg=neg)
 
     def forward(self, batch: PreparedBatch) -> ModelOutput:
         embeddings = self.encode(batch)
         pos_score = self.score_pairs(embeddings.src, embeddings.dst)
-        neg_score = self.score_pairs(embeddings.src, embeddings.neg)
+        neg_src = embeddings.src.unsqueeze(1) if batch.neg.ndim == 2 else embeddings.src
+        neg_score = self.score_pairs(neg_src, embeddings.neg)
 
         loss = F.binary_cross_entropy_with_logits(pos_score, torch.ones_like(pos_score))
         loss += F.binary_cross_entropy_with_logits(neg_score, torch.zeros_like(neg_score))

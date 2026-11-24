@@ -136,8 +136,18 @@ class FreeDyG(TemporalModel):
         src, dst = self._encode_pair(left, right, batch.src, batch.dst)
         neg_left = left if batch.neg_src_neighbors is None else self._endpoint(batch.neg_src_neighbors, batch.time)
         neg_src_id = batch.src if batch.neg_src is None else batch.neg_src
-        neg_right = self._endpoint(batch.neg_neighbors, batch.time)
-        src_for_neg, neg = self._encode_pair(neg_left, neg_right, neg_src_id, batch.neg)
+        neg_time = batch.time
+        neg_nodes = batch.neg.flatten() if batch.neg.ndim == 2 else batch.neg
+        if batch.neg.ndim == 2 and batch.neg.size(1) != 1:
+            repeats = batch.neg.size(1)
+            neg_time = neg_time.repeat_interleave(repeats)
+            neg_src_id = neg_src_id.repeat_interleave(repeats)
+            neg_left = neg_left.repeat_pairs(repeats)
+        neg_right = self._endpoint(batch.neg_neighbors, neg_time)
+        src_for_neg, neg = self._encode_pair(neg_left, neg_right, neg_src_id, neg_nodes)
+        if batch.neg.ndim == 2:
+            src_for_neg = src_for_neg.unflatten(0, batch.neg.shape)
+            neg = neg.unflatten(0, batch.neg.shape)
         return EmbeddingBundle(src=src, dst=dst, neg=neg, src_for_neg=src_for_neg)
 
     def forward(self, batch: PreparedBatch) -> ModelOutput:

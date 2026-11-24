@@ -45,7 +45,7 @@ metrics = train_from_yaml("dygformer/uci", overrides=["training.epochs=1"])
 
 ## GPU 执行与验收
 
-强烈推荐在 NVIDIA GPU 上验收训练改动并衡量性能。原生 CUDA 扩展提供四个操作，分别是一跳和两跳最近邻采样、共同邻居计数、逐位置的共现频次。Triton 还覆盖部分采样与特征收集路径。负采样使用 PyTorch 张量操作，Mamba 加速依赖上游扩展。预取和特征放置本身也会影响吞吐。[GPU 验收命令](CONTRIBUTING.md#gpu-acceptance)
+强烈推荐在 NVIDIA GPU 上验收训练改动并衡量性能。TGEngine 提供因果邻居采样、精确时间窗统计、共现计数、流式历史更新和历史负采样的 GPU 算子。Mamba 使用上游 CUDA 扩展。[时间窗与采样 API](docs/api_reference.md#time-window-queries) · [GPU 验收命令](CONTRIBUTING.md#gpu-acceptance)
 
 ## 边特征放不进显存时怎样训练
 

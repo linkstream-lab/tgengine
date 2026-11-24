@@ -38,7 +38,9 @@ tgengine train dygformer/uci training.device=cuda training.epochs=1 training.res
 For changes to native sampling or Triton kernels, install a matching CUDA toolkit, host compiler, Ninja and Triton. Run the kernel comparisons from the checkout. The option below fails the run if CUDA, the native extension or Triton is unavailable.
 
 ```bash
-python -m pytest -q --require-gpu-kernels tests/test_cuda_kernels.py tests/test_triton_kernel.py
+python -m pytest -q --require-gpu-kernels tests/test_cuda_kernels.py tests/test_triton_kernel.py \
+  tests/test_native_window_aggregates.py tests/test_time_windows.py tests/test_stream_kernels.py tests/test_multi_historical.py \
+  tests/test_model_multi_negatives.py tests/test_pair_multi_negatives.py
 ```
 
 For a performance claim, compare the same warmed batches on the same GPU with the same precision and feature placement. Report batch size, history length, throughput or milliseconds per step, peak GPU memory and a correctness check. Use unprofiled timings for the comparison. A short Nsight Systems trace can show whether the GPU is waiting for the next batch. [Measurement examples](docs/performance_report.md)

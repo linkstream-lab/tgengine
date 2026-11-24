@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from hashlib import sha256
 from pathlib import Path
 
 import torch
@@ -13,6 +14,33 @@ from torch import Tensor
 HAS_CUDA_EXT = False
 _cuda_ext = None
 _cuda_ext_loaded = False
+
+
+def _load_cuda_kernels(sources):
+    from torch.utils.cpp_extension import _get_build_directory, _get_cuda_arch_flags, _import_module_from_library, load
+
+    # Match the binary to its sources and load prebuilt modules without running ninja.
+    build_target = (torch.__version__, torch.version.cuda, torch._C._GLIBCXX_USE_CXX11_ABI,
+                    tuple(_get_cuda_arch_flags()))
+    digest = sha256(repr(build_target).encode())
+    for source in sources:
+        digest.update(source.read_bytes())
+    name = f"tgengine_cuda_{digest.hexdigest()[:16]}"
+    build_dir = _get_build_directory(name, verbose=False)
+    if (Path(build_dir) / f"{name}.so").is_file():
+        try:
+            return _import_module_from_library(name, build_dir, True)
+        except (ImportError, OSError):
+            pass
+    try:
+        return load(name=name, sources=[str(source) for source in sources], verbose=False)
+    except Exception:
+        old_name = "tgengine_cuda"
+        old_dir = _get_build_directory(old_name, verbose=False)
+        if (Path(old_dir) / f"{old_name}.so").is_file():
+            return _import_module_from_library(old_name, old_dir, True)
+        raise
+
 
 def _ensure_cuda_ext():
     global _cuda_ext, HAS_CUDA_EXT, _cuda_ext_loaded
@@ -42,28 +70,31 @@ def _ensure_cuda_ext():
         os.environ["PATH"] = os.environ.get("PATH", "") + os.pathsep + os.path.join(_cuda128, "bin")
     try:
         _csrc_dir = Path(__file__).parent / "csrc"
-        if (_csrc_dir / "temporal_sample.cu").exists() and torch.cuda.is_available():
-            # Load the extension .so. Prefer the cached build via cpp_extension's
-            # internal loader (skips ninja — system ninja needs GLIBC_2.35+ and
-            # breaks under the glibc 2.39 process switch used for mamba_ssm).
-            from torch.utils.cpp_extension import _get_build_directory
-            _cache_dir = _get_build_directory("tgengine_cuda", verbose=False)
-            if (Path(_cache_dir) / "tgengine_cuda.so").is_file():
-                from torch.utils.cpp_extension import _import_module_from_library
-                _cuda_ext = _import_module_from_library(
-                    "tgengine_cuda", _cache_dir, True
-                )
-            else:
-                from torch.utils.cpp_extension import load as _load_ext
-                _cuda_ext = _load_ext(
-                    name="tgengine_cuda",
-                    sources=[str(_csrc_dir / "temporal_sample.cu")],
-                    verbose=False,
-                )
+        sources = [_csrc_dir / "temporal_sample.cu", _csrc_dir / "window_aggregates.cu"]
+        if torch.cuda.is_available() and all(source.is_file() for source in sources):
+            _cuda_ext = _load_cuda_kernels(sources)
             HAS_CUDA_EXT = True
             _cuda_ext_loaded = True
     except Exception:
         pass
+
+
+def indexed_window_aggregates(graph, nodes, times, widths, partners):
+    native = getattr(_cuda_ext, "indexed_window_aggregates", None)
+    if native is None or not nodes.is_cuda or not 1 <= len(widths) <= 8:
+        return None
+    offsets, rows, counts = graph._offsets, graph.rows, graph.counts
+    src, dst, timestamps = graph.table[:3]
+    ids = (offsets, rows, src, dst, nodes, partners)
+    if (any(x is not None and (x.dtype not in (torch.int32, torch.int64) or not x.is_contiguous())
+            for x in ids)
+            or counts is not None and (counts.dtype != offsets.dtype or not counts.is_contiguous())
+            or timestamps.dtype not in (torch.float32, torch.float64) or not timestamps.is_contiguous()
+            or timestamps.requires_grad or times.requires_grad):
+        return None
+    result = native(offsets, rows, src, dst, timestamps, counts, nodes, times, partners, widths)
+    return result[0], result[1], result[2] if partners is not None else None
+
 
 # --- Triton fallback ---
 HAS_TRITON = False

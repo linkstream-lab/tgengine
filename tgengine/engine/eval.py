@@ -244,14 +244,13 @@ class RankingEval(EvalProtocol):
     def _rank_encode(self, model, pipeline, raw_batch, neg) -> Tensor:
         """Fast path via encode_nodes."""
         B, N_neg = neg.shape
-        k = pipeline.spec.neighbors.k
         all_cands = torch.cat([raw_batch.dst.unsqueeze(1), neg], dim=1)
         cands_flat = all_cands.reshape(-1)
         times_cand = raw_batch.time.unsqueeze(1).expand(-1, 1 + N_neg).reshape(-1)
 
         all_nodes = torch.cat([raw_batch.src, cands_flat])
         all_times = torch.cat([raw_batch.time, times_cand])
-        all_nbrs = pipeline.graph.recent(all_nodes, all_times, k)
+        all_nbrs = pipeline.query_neighbors(all_nodes, all_times)
 
         src_nbrs = NeighborData(
             all_nbrs.neighbor_ids[:B], all_nbrs.timestamps[:B],

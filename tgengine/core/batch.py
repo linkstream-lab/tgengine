@@ -92,6 +92,8 @@ class PreparedBatch:
     node_feat: Optional[Tensor] = None     # (B, d_node) raw node features for src
     history_selection: Optional[Tensor] = None  # Unique rows in [src, dst, neg] order covering every nonempty history.
 
+    pair_window_features: Optional[Tensor] = None  # (positive then negative pairs, 2 endpoints, windows, 3 statistics)
+
     @property
     def batch_size(self) -> int:
         return self.src.shape[0]

@@ -15,6 +15,9 @@ class EndpointChannels(NamedTuple):
     time: Tensor
     node: Tensor | None
 
+    def repeat_pairs(self, repeats: int) -> "EndpointChannels":
+        return EndpointChannels(*(x.repeat_interleave(repeats, dim=0) if x is not None else None for x in self))
+
     def with_interaction(self, interaction: Tensor) -> Tensor:
         channels = [self.edge, self.time, interaction]
         if self.node is not None:

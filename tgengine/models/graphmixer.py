@@ -112,18 +112,23 @@ class GraphMixer(TemporalModel):
     def encode(self, batch: PreparedBatch) -> EmbeddingBundle:
         src = self._encode(batch.src, batch.src_neighbors, batch.time)
         dst = self._encode(batch.dst, batch.dst_neighbors, batch.time)
-        neg = self._encode(batch.neg, batch.neg_neighbors, batch.time)
+        multi_neg = batch.neg.ndim == 2
+        neg_times = batch.time.repeat_interleave(batch.neg.size(1)) if multi_neg else batch.time
+        neg_nodes = batch.neg.flatten() if multi_neg else batch.neg
+        neg = self._encode(neg_nodes, batch.neg_neighbors, neg_times)
+        if multi_neg:
+            neg = neg.unflatten(0, batch.neg.shape)
         return EmbeddingBundle(src=src, dst=dst, neg=neg)
 
     def forward(self, batch: PreparedBatch) -> ModelOutput:
-        src_emb = self._encode(batch.src, batch.src_neighbors, batch.time)
-        dst_emb = self._encode(batch.dst, batch.dst_neighbors, batch.time)
-        neg_emb = self._encode(batch.neg, batch.neg_neighbors, batch.time)
-
-        pos_score = self.decoder(src_emb, dst_emb)
-        neg_score = self.decoder(src_emb, neg_emb)
-        scores = torch.cat([pos_score, neg_score], dim=0)
-        labels = torch.cat([torch.ones_like(pos_score), torch.zeros_like(neg_score)], dim=0)
+        embeddings = self.encode(batch)
+        pos_score = self.decoder(embeddings.src, embeddings.dst)
+        neg_src = embeddings.src
+        if batch.neg.ndim == 2:
+            neg_src = embeddings.src.unsqueeze(1).expand_as(embeddings.neg)
+        neg_score = self.decoder(neg_src, embeddings.neg)
+        scores = torch.cat((pos_score, neg_score.flatten()))
+        labels = torch.cat((torch.ones_like(pos_score), torch.zeros_like(neg_score).flatten()))
         loss = F.binary_cross_entropy_with_logits(scores, labels)
         return ModelOutput(loss=loss, pos_score=pos_score, neg_score=neg_score)
 
