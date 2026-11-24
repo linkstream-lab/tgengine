@@ -10,6 +10,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import sys
 
 
 def cmd_train(args):
@@ -26,28 +27,27 @@ def cmd_download(args):
         print("Available datasets:", ", ".join(list_available_datasets()))
         return
 
+    failed = False
     for name in args.datasets:
         try:
             download_dataset(name, dest_dir=args.dest)
         except (ValueError, RuntimeError) as e:
-            print(f"Error: {e}")
+            failed = True
+            print(f"Error: {e}", file=sys.stderr)
+    if failed:
+        raise SystemExit(1)
 
 
 def cmd_list_models(args):
-    """List available built-in models."""
-    models = [
-        ("DyGFormer", "NeurIPS 2023", "Patched neighbor attention with co-occurrence"),
-        ("TGN", "ICML 2020", "Memory-augmented GNN with GRU message passing"),
-        ("GraphMixer", "ICLR 2023", "MLP-Mixer on temporal neighbor sequences"),
-        ("DyGMamba", "2024", "Mamba state-space model for temporal encoding"),
-        ("FreeDyG", "AAAI 2024", "Frequency-domain temporal encoding"),
-        ("EdgeBank", "-", "Heuristic baseline (no learning)"),
-    ]
-    print(f"\n{'Model':<14} {'Paper':<14} Description")
-    print("-" * 60)
-    for name, paper, desc in models:
-        print(f"{name:<14} {paper:<14} {desc}")
-    print()
+    from tgengine.run import trainable_models
+
+    print("\n".join(sorted(trainable_models())))
+
+
+def cmd_list_configs(args):
+    from tgengine.utils import bundled_configs
+
+    print("\n".join(bundled_configs()))
 
 
 def cmd_list_datasets(args):
@@ -78,11 +78,13 @@ def main():
         prog="tgengine",
         description="TGEngine: High-Performance Temporal Graph Learning",
     )
+    from tgengine import __version__
+    parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     subparsers = parser.add_subparsers(dest="command")
 
     # train
     p_train = subparsers.add_parser("train", help="Train a model from YAML config")
-    p_train.add_argument("config", help="Path to YAML config file")
+    p_train.add_argument("config", help="YAML file path or bundled preset from list-configs")
     p_train.add_argument("overrides", nargs="*", help="Override config values (key=value)")
     p_train.set_defaults(func=cmd_train)
 
@@ -95,6 +97,8 @@ def main():
     # list-models
     p_lm = subparsers.add_parser("list-models", help="List available models")
     p_lm.set_defaults(func=cmd_list_models)
+
+    subparsers.add_parser("list-configs", help="List bundled training presets").set_defaults(func=cmd_list_configs)
 
     # list-datasets
     p_ld = subparsers.add_parser("list-datasets", help="List downloadable datasets")

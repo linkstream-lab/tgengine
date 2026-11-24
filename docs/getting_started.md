@@ -4,19 +4,18 @@ This guide walks you through installing TGEngine, running your first experiment,
 
 ## Installation
 
-Run these commands in a Python virtual environment. The example YAML files are under `configs/` in the checkout.
+In a virtual environment, install a [PyTorch build for your hardware](https://pytorch.org/get-started/locally/) and then TGEngine. Training presets ship with the package.
 
 ```bash
-git clone https://github.com/Postroggy/tgengine.git
-cd tgengine
-python -m pip install .
-tgengine list-models
+python -m pip install git+https://github.com/Postroggy/tgengine.git
+tgengine list-configs
+tgengine train dygformer/wikipedia training.epochs=1
 ```
 
 Train on Wikipedia with one of `dygformer`, `freedyg`, `graphmixer` or `tgn`. For example, to run FreeDyG on CPU for one epoch:
 
 ```bash
-tgengine train configs/freedyg/wikipedia.yaml training.device=cpu training.epochs=1 training.eval_strategy=all
+tgengine train freedyg/wikipedia training.device=cpu training.epochs=1 training.eval_strategy=all
 ```
 
 ## Preparing Data
@@ -266,7 +265,7 @@ results = run_experiment(
 Start with the [DyGFormer Reddit configuration](../configs/dygformer/reddit.yaml). Override individual settings on the command line:
 
 ```bash
-python -m tgengine train configs/dygformer/reddit.yaml data.root=datasets training.epochs=10
+python -m tgengine train dygformer/reddit data.root=datasets training.epochs=10
 ```
 
 The runner prints the effective neighbor count, setup time, and training time including evaluation. CUDA runs also report peak allocated GPU memory. Set `model.K` explicitly to change the neighbor count.

@@ -29,7 +29,7 @@ def _check_keys(section: str, options: dict, allowed) -> None:
             raise ValueError(f"Unknown setting: {section}.{key}")
 
 
-def _model_class(name):
+def trainable_models():
     from tgengine.models.dygformer import DyGFormer
     from tgengine.models.dygmamba import DyGMamba
     from tgengine.models.feature_mlp import TemporalFeatureMLP
@@ -37,7 +37,7 @@ def _model_class(name):
     from tgengine.models.graphmixer import GraphMixer
     from tgengine.models.tgn import TGN
 
-    registry = {
+    return {
         "dygformer": DyGFormer,
         "graphmixer": GraphMixer,
         "dygmamba": DyGMamba,
@@ -45,6 +45,10 @@ def _model_class(name):
         "feature_mlp": TemporalFeatureMLP,
         "tgn": TGN,
     }
+
+
+def _model_class(name):
+    registry = trainable_models()
     if name not in registry:
         raise ValueError(f"Unknown model: {name}. Available: {list(registry)}")
 

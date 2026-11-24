@@ -8,12 +8,12 @@
 
 <p align="center">
   <strong>High-Performance Continuous-Time Dynamic Graph Learning Framework</strong><br>
-  <sub>Train CTDG models in 60 lines. Run at production speed.</sub>
+
 </p>
 
 <p align="center">
   <a href="https://www.python.org/downloads/"><img src="https://img.shields.io/badge/python-3.10%2B-3776AB?logo=python&logoColor=white&style=flat-square" alt="Python 3.10+"></a>
-  <a href="https://pytorch.org/"><img src="https://img.shields.io/badge/PyTorch-2.0%2B-EE4C2C?logo=pytorch&logoColor=white&style=flat-square" alt="PyTorch 2.0+"></a>
+  <a href="https://pytorch.org/"><img src="https://img.shields.io/badge/PyTorch-2.4%2B-EE4C2C?logo=pytorch&logoColor=white&style=flat-square" alt="PyTorch 2.4+"></a>
   <img src="https://img.shields.io/badge/CUDA-11.8%2B-76B900?logo=nvidia&logoColor=white&style=flat-square" alt="CUDA 11.8+">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-22C55E?style=flat-square" alt="MIT License"></a>
   <a href="README_zh.md"><img src="https://img.shields.io/badge/文档-中文-EF4444?style=flat-square" alt="中文文档"></a>
@@ -54,22 +54,20 @@ TGEngine refuses the tradeoff:
 | Eval protocols | AP | TGB MRR | **AP · AUC · MRR · Hits@K · 3-Way · Node/Edge/Anomaly** |
 | Cross-domain | ✗ | ✗ | **✓ MixedDataset + CrossMamba zero-shot** |
 | Adaptive eval scheduling | ✗ | ✗ | **✓ (saves ~70% eval time)** |
-| End-to-end speedup | 1× | 5–8× | **8–15× (target)** |
 
 ---
 
 ## ⚡ Installation
 
-From a Python virtual environment, install the project and run the CLI from the checkout to use the bundled model configurations.
+Install a [PyTorch build for your hardware](https://pytorch.org/get-started/locally/) in a virtual environment. Install TGEngine from GitHub and run a bundled preset from any directory.
 
 ```bash
-git clone https://github.com/Postroggy/tgengine.git
-cd tgengine
-python -m pip install .
-tgengine list-models
+python -m pip install git+https://github.com/Postroggy/tgengine.git
+tgengine list-configs
+tgengine train dygformer/wikipedia training.epochs=1
 ```
 
-**Requirements**: Python 3.10+, PyTorch 2.0+, CUDA-capable GPU recommended.
+**Requirements**: Python 3.10+, PyTorch 2.4+, CUDA-capable GPU recommended.
 
 Optional: [`mamba-ssm`](https://github.com/state-spaces/mamba) for DyGMamba (`pip install mamba-ssm`).
 
@@ -138,7 +136,7 @@ results = run_experiment(build_fn, seeds=[1, 2, 3, 4, 5], result_dir="results/")
 ### CLI Training
 
 ```bash
-python -m tgengine train configs/dygformer/reddit.yaml
+python -m tgengine train dygformer/reddit
 ```
 
 The training YAML supports scaled INT8 edge tables, automatic CUDA or host placement, and BF16 autocast. [Configuration and data layout](docs/getting_started.md#large-histories-int8-edge-features-and-bf16)
@@ -460,7 +458,7 @@ dataset = load_dataset("reddit", dataset_path="/data/DG_Data")  # custom path
 Run the [DyGFormer Reddit configuration](configs/dygformer/reddit.yaml) with a local dataset directory:
 
 ```bash
-python -m tgengine train configs/dygformer/reddit.yaml data.root=datasets training.batch_size=200
+python -m tgengine train dygformer/reddit data.root=datasets training.batch_size=200
 ```
 
 ### Structured Output
@@ -541,18 +539,12 @@ tgengine/
 
 ## 📖 Citation
 
-If TGEngine helps your research, please cite:
-
-```bibtex
-@software{tgengine2025,
-  title   = {TGEngine: High-Performance Continuous-Time Dynamic Graph Learning Framework},
-  year    = {2025},
-  url     = {https://github.com/Postroggy/tgengine}
-}
-```
+Use the **Cite this repository** button on GitHub to export the [software citation](CITATION.cff).
 
 ---
 
 ## License
 
 MIT License — see [LICENSE](LICENSE) for details.
+
+[Contributing](CONTRIBUTING.md) · [Security reports](SECURITY.md) · [Release process](docs/releasing.md)

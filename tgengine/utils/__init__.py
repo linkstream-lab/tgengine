@@ -40,11 +40,19 @@ _SciFloatLoader.add_implicit_resolver(
 )
 
 
+def bundled_configs() -> dict[str, Path]:
+    root = Path(__file__).resolve().parents[1] / "configs"
+    return {f"{p.parent.name}/{p.stem}": p for p in sorted(root.glob("*/*.yaml"))}
+
+
 def load_config(path: str | Path) -> dict[str, Any]:
     """Load a YAML config file and return as dict."""
     path = Path(path)
-    if not path.exists():
-        raise FileNotFoundError(f"Config file not found: {path}")
+    if not path.is_file():
+        preset = bundled_configs().get(path.as_posix())
+        if preset is None:
+            raise FileNotFoundError(f"Unknown configuration {path}. See tgengine list-configs for presets.")
+        path = preset
     with open(path) as f:
         cfg = yaml.load(f, Loader=_SciFloatLoader)
     return cfg if cfg is not None else {}

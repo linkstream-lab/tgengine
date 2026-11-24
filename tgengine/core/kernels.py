@@ -36,7 +36,6 @@ def _ensure_cuda_ext():
     except Exception:
         pass
     # CUDA_HOME detection: prefer 12.8 (cuda128 symlink) over system /usr/local/cuda (11.7)
-    import os
     _cuda128 = os.path.expanduser("~/cuda128")
     if os.path.isdir(_cuda128) and os.path.isdir(os.path.join(_cuda128, "lib64")):
         os.environ["CUDA_HOME"] = _cuda128
@@ -47,12 +46,9 @@ def _ensure_cuda_ext():
             # Load the extension .so. Prefer the cached build via cpp_extension's
             # internal loader (skips ninja — system ninja needs GLIBC_2.35+ and
             # breaks under the glibc 2.39 process switch used for mamba_ssm).
-            import os as _os
-            _cache_dir = _os.path.expanduser(
-                "~/.cache/torch_extensions/py311_cu128/tgengine_cuda"
-            )
-            _so = _os.path.join(_cache_dir, "tgengine_cuda.so")
-            if _os.path.exists(_so):
+            from torch.utils.cpp_extension import _get_build_directory
+            _cache_dir = _get_build_directory("tgengine_cuda", verbose=False)
+            if (Path(_cache_dir) / "tgengine_cuda.so").is_file():
                 from torch.utils.cpp_extension import _import_module_from_library
                 _cuda_ext = _import_module_from_library(
                     "tgengine_cuda", _cache_dir, True

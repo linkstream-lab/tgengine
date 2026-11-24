@@ -12,7 +12,7 @@
 
 <p align="center">
   <a href="https://www.python.org/downloads/"><img src="https://img.shields.io/badge/python-3.10%2B-blue?logo=python&logoColor=white" alt="Python 3.10+"></a>
-  <a href="https://pytorch.org/"><img src="https://img.shields.io/badge/PyTorch-2.0%2B-ee4c2c?logo=pytorch&logoColor=white" alt="PyTorch 2.0+"></a>
+  <a href="https://pytorch.org/"><img src="https://img.shields.io/badge/PyTorch-2.4%2B-ee4c2c?logo=pytorch&logoColor=white" alt="PyTorch 2.4+"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green" alt="License: MIT"></a>
   <a href="README.md"><img src="https://img.shields.io/badge/lang-English-blue" alt="English"></a>
 </p>
@@ -39,16 +39,15 @@
 
 ## 安装
 
-在 Python 虚拟环境中安装，然后在仓库目录内使用随源码提供的模型配置。
+在虚拟环境中安装与硬件匹配的 [PyTorch](https://pytorch.org/get-started/locally/)，然后从 GitHub 安装 TGEngine。安装包自带训练配置，可以在任意目录运行。
 
 ```bash
-git clone https://github.com/Postroggy/tgengine.git
-cd tgengine
-python -m pip install .
-tgengine list-models
+python -m pip install git+https://github.com/Postroggy/tgengine.git
+tgengine list-configs
+tgengine train dygformer/wikipedia training.epochs=1
 ```
 
-**依赖**: Python 3.10+，PyTorch 2.0+，推荐 CUDA GPU。
+**依赖**: Python 3.10+，PyTorch 2.4+，推荐 CUDA GPU。
 
 ## 快速开始
 
@@ -189,3 +188,5 @@ results = run_experiment(build, seeds=[1, 2, 3, 4, 5], result_dir="results/")
 ## 许可证
 
 MIT License. 详见 [LICENSE](LICENSE)。
+
+[贡献指南](CONTRIBUTING.md) · [私下报告安全问题](SECURITY.md) · [发布流程](docs/releasing.md)
