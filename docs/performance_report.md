@@ -1,5 +1,33 @@
 # TGEngine Framework Performance Report
 
+## 全图、128 维主存特征的 DyGMamba（2026-11-24）
+
+scnu RTX 4080（PCIe Gen3 ×16），完整 tgbl-comment 的 44,314,507 条事件。原始数据没有 128 列原生边属性。对距首事件的日内相位以及 `log1p(num_words)` 各取 32 个谐波的正弦、余弦，物化为 128 列。FP32 表占 22.69 GB（21.13 GiB），计时前全部读入主存，时间索引和模型常驻 GPU。两层原生 CUDA Mamba，`d_model=64`、`d_edge=128`，每批 200 个正事件、一个随机负目标、三个端点合批，FP32 Adam，seed 42。主存模式使用 eager，不启用 CUDA Graph。每组从训练段中点和相同权重开始，热身 12 步，独立计 96 步，最后评估八批 AP；各模式反转顺序复测。另用 Nsight 采集热身后的 12 步。[原始计时、NVML 采样、Nsight 区间及量化误差](../benchmarks/results/tgbl-comment-full-host128-4080.json)
+
+| K | 预取 | ms/步（范围） | 正事件/s | 已分配 / 预留 GiB | Nsight 活跃 | NVML 显存读写忙碌 | H2D GB/s |
+|---:|---|---:|---:|---:|---:|---:|---:|
+| 128 | 同步 | 20.61（16.93–27.71） | 9,703 | 2.58 / 2.62 | 63.1% | 33.0% | 12.20 |
+| 128 | 异步 | 21.25（19.34–23.08） | 9,411 | 2.58 / 2.64 | 50.5% | 33.8% | 12.08 |
+| 256 | 同步 | 34.16（33.30–34.79） | 5,855 | 3.32 / 3.37 | 75.2% | 48.8% | 12.20 |
+| 256 | 异步 | 25.71（23.65–28.62） | 7,778 | 3.32 / 3.46 | 87.5% | 64.6% | 12.25 |
+
+无 profiler 的 FP32 吞吐取两次独立进程、每进程正反顺序共四个窗口的耗时中位数。峰值分别为 PyTorch 张量已分配和分配器预留量。Nsight 设备活跃率是窗口内 kernel、拷贝、清零区间并集的时长占比。NVML 的显存读写忙碌率取无 profiler 窗口内的采样，删除跨窗口的首样本。当前账号读取硬件计数器触发 `ERR_NVGPUCTRPERM`，NVML GPM 在此设备也报告不支持，因此 SM Active 和实际 DRAM GB/s 缺测。下列 GB/s 均为主机到设备的 PCIe 载荷除以拷贝活跃时间。
+
+K=128/256 时，每步向卡上传 39.42/78.75 MB，耗费约 3.2/6.4 ms，传输期间约 12.1–12.3 GB/s。K=256 同步时，CPU 查表收集行约 6.09 ms/步；异步时，6.69 ms 的 CPU 收集中有 3.77 ms 与 GPU kernel 重叠，但 H2D 活跃时间仅约 0.2% 与 kernel 重叠。K=128 的此次异步时间线中，两种重叠都接近零。采集会影响线程调度，实际吞吐以独立墙钟窗口为准。
+
+对同一批查询重放行号统计，K=128/256 的有效位置为 57.5%/50.3%，逐批去重后的有效事件行只占全部位置的 47.5%/41.4%。优先验证仅传有效且唯一的事件行，在 GPU 按映射还原稠密布局；52.5%/58.6% 是历史特征载荷可减少的比例，实际吞吐还取决于索引构造与还原成本。
+
+**INT8 存储对照。** 对范围固定在 [-1,1] 的特征取 `round(127*x)` 存入独立的 5.67 GB INT8 表，在 GPU 取数后乘 1/127，模型与优化器继续用 FP32。量化只在本基准中启用。同步/异步训练的无 profiler 吞吐在 K=128 为 15,559/12,537 正事件/s，K=256 为 8,347/10,614 正事件/s（各两次 96 步窗口）。留出段抽查约 16.96 亿个特征值，RMSE 为 0.002257，最大绝对误差为 0.003937。108 次参数更新后，两种存储的八批验证 AP 绝对差均小于 0.00004。长期收敛及其他特征分布需要单独验证。
+
+**复现。** `CSV` 指向 `prepare_comment.py` 生成的全量三列 CSV，`WORK` 为新的工作目录。依次运行基准的 `prepare --csv "$CSV"`、`timing` 和 `timing --repeat-fp32`。采集时使用相同的 `WORK`。[基准脚本](../benchmarks/speed/bench_full_host_mamba.py)
+
+```bash
+scripts/run_mamba.sh benchmarks/speed/bench_full_host_mamba.py "$WORK" prepare --csv "$CSV"
+scripts/run_mamba.sh benchmarks/speed/bench_full_host_mamba.py "$WORK" timing
+scripts/run_mamba.sh benchmarks/speed/bench_full_host_mamba.py "$WORK" timing --repeat-fp32
+nsys profile --trace=cuda,nvtx --sample=none --cpuctxsw=none --capture-range=cudaProfilerApi --capture-range-end=stop --export=sqlite -o host128 scripts/run_mamba.sh benchmarks/speed/bench_full_host_mamba.py "$WORK" trace
+```
+
 ## 长历史训练、宽边特征与显存容量（2026-11-24）
 
 下列对照在 scnu 的物理 RTX 4080 上使用 FP32。训练计时包含批次准备、负采样、前向、反向和 Adam 更新。各比较固定输入顺序、精度、模型和随机种子，计时与 profiler 分开运行。[逐窗口耗时、显存、损失与验证指标](../benchmarks/results/feature-placement-4080.json)

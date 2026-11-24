@@ -1,0 +1,1285 @@
+{
+  "commit": "6881d88bb99ab5dcf2ebf72a9d98d310ab24ea77",
+  "gpu": "scnu RTX 4080 (3B:00.0)",
+  "dataset": "tgbl-comment",
+  "events": 44314507,
+  "train_events": 31020155,
+  "batch_size": 200,
+  "seed": 42,
+  "model": "DyGMamba 2 layers d_model=64 d_edge=128 batch_endpoints=true; native CUDA Mamba; Adam FP32",
+  "timing_warmup": 12,
+  "timing_steps": 96,
+  "trace_warmup": 12,
+  "trace_steps": 12,
+  "features": "32 harmonics each of fractional elapsed day (2*pi) and log1p(word count); sine and cosine; FP32 host table or symmetric INT8 with GPU decode /127",
+  "quant_error": {
+    "events": 44314507,
+    "values_checked": 1696056704,
+    "rmse": 0.0022572102469784697,
+    "max_abs": 0.0039370059967041016
+  },
+  "timing": [
+    {
+      "dtype": "fp32",
+      "k": 128,
+      "prefetch": false,
+      "rep": 0,
+      "steps": 96,
+      "warmup_loss": 1.1954435408115387,
+      "loss": 0.6956493513037761,
+      "elapsed_s": 2.660024824552238,
+      "allocated_mib": 2637.37255859375,
+      "reserved_mib": 2688.0,
+      "nvml": {
+        "kernel_busy": {
+          "rc": 0,
+          "values": [
+            38,
+            38,
+            44,
+            42,
+            44,
+            47,
+            43,
+            45,
+            46,
+            49,
+            49,
+            44
+          ]
+        },
+        "memory_busy": {
+          "rc": 0,
+          "values": [
+            21,
+            21,
+            25,
+            25,
+            25,
+            29,
+            25,
+            26,
+            28,
+            29,
+            29,
+            25
+          ]
+        }
+      },
+      "val": {
+        "ap": 0.953954684365727
+      }
+    },
+    {
+      "dtype": "fp32",
+      "k": 128,
+      "prefetch": true,
+      "rep": 0,
+      "steps": 96,
+      "warmup_loss": 1.1954435606797535,
+      "loss": 0.6956493395070235,
+      "elapsed_s": 1.9454676136374474,
+      "allocated_mib": 2637.95068359375,
+      "reserved_mib": 2708.0,
+      "nvml": {
+        "kernel_busy": {
+          "rc": 0,
+          "values": [
+            62,
+            59,
+            59,
+            63,
+            56,
+            59,
+            62,
+            62,
+            61
+          ]
+        },
+        "memory_busy": {
+          "rc": 0,
+          "values": [
+            37,
+            34,
+            35,
+            36,
+            33,
+            35,
+            36,
+            36,
+            36
+          ]
+        }
+      },
+      "val": {
+        "ap": 0.953954684365727
+      }
+    },
+    {
+      "dtype": "fp32",
+      "k": 256,
+      "prefetch": true,
+      "rep": 0,
+      "steps": 96,
+      "warmup_loss": 1.1233877092599869,
+      "loss": 0.7022365406155586,
+      "elapsed_s": 2.7474668994545937,
+      "allocated_mib": 3402.55517578125,
+      "reserved_mib": 3548.0,
+      "nvml": {
+        "kernel_busy": {
+          "rc": 0,
+          "values": [
+            77,
+            75,
+            81,
+            79,
+            66,
+            85,
+            83,
+            84,
+            92,
+            97,
+            90,
+            96
+          ]
+        },
+        "memory_busy": {
+          "rc": 0,
+          "values": [
+            54,
+            50,
+            58,
+            54,
+            46,
+            58,
+            58,
+            58,
+            63,
+            67,
+            61,
+            69
+          ]
+        }
+      },
+      "val": {
+        "ap": 0.9493602099020261
+      }
+    },
+    {
+      "dtype": "fp32",
+      "k": 256,
+      "prefetch": false,
+      "rep": 0,
+      "steps": 96,
+      "warmup_loss": 1.1233877042929332,
+      "loss": 0.7022365474452575,
+      "elapsed_s": 3.3396067302674055,
+      "allocated_mib": 3403.2900390625,
+      "reserved_mib": 3450.0,
+      "nvml": {
+        "kernel_busy": {
+          "rc": 0,
+          "values": [
+            73,
+            69,
+            67,
+            69,
+            73,
+            71,
+            69,
+            69,
+            70,
+            72,
+            68,
+            67,
+            71,
+            68,
+            68,
+            69
+          ]
+        },
+        "memory_busy": {
+          "rc": 0,
+          "values": [
+            50,
+            46,
+            45,
+            50,
+            50,
+            48,
+            46,
+            46,
+            49,
+            50,
+            45,
+            46,
+            50,
+            46,
+            45,
+            49
+          ]
+        }
+      },
+      "val": {
+        "ap": 0.9493602099020261
+      }
+    },
+    {
+      "dtype": "fp32",
+      "k": 256,
+      "prefetch": false,
+      "rep": 1,
+      "steps": 96,
+      "warmup_loss": 1.1233877191940944,
+      "loss": 0.7022365424782038,
+      "elapsed_s": 3.3088761679828167,
+      "allocated_mib": 3403.2900390625,
+      "reserved_mib": 3450.0,
+      "nvml": {
+        "kernel_busy": {
+          "rc": 0,
+          "values": [
+            72,
+            70,
+            70,
+            70,
+            70,
+            70,
+            73,
+            72,
+            70,
+            70,
+            69,
+            69,
+            72,
+            67,
+            68,
+            70
+          ]
+        },
+        "memory_busy": {
+          "rc": 0,
+          "values": [
+            49,
+            48,
+            48,
+            48,
+            47,
+            50,
+            50,
+            50,
+            47,
+            47,
+            46,
+            49,
+            49,
+            45,
+            47,
+            48
+          ]
+        }
+      },
+      "val": {
+        "ap": 0.949359928221718
+      }
+    },
+    {
+      "dtype": "fp32",
+      "k": 256,
+      "prefetch": true,
+      "rep": 1,
+      "steps": 96,
+      "warmup_loss": 1.1233877191940944,
+      "loss": 0.7022365499287844,
+      "elapsed_s": 2.270254338160157,
+      "allocated_mib": 3402.55517578125,
+      "reserved_mib": 3548.0,
+      "nvml": {
+        "kernel_busy": {
+          "rc": 0,
+          "values": [
+            98,
+            98,
+            99,
+            99,
+            99,
+            99,
+            99,
+            97,
+            96,
+            98,
+            98
+          ]
+        },
+        "memory_busy": {
+          "rc": 0,
+          "values": [
+            67,
+            71,
+            70,
+            73,
+            74,
+            71,
+            73,
+            67,
+            69,
+            71,
+            69
+          ]
+        }
+      },
+      "val": {
+        "ap": 0.9493602099020261
+      }
+    },
+    {
+      "dtype": "fp32",
+      "k": 128,
+      "prefetch": true,
+      "rep": 1,
+      "steps": 96,
+      "warmup_loss": 1.1954435259103775,
+      "loss": 0.6956493488202492,
+      "elapsed_s": 1.8563121389597654,
+      "allocated_mib": 2637.95068359375,
+      "reserved_mib": 2708.0,
+      "nvml": {
+        "kernel_busy": {
+          "rc": 0,
+          "values": [
+            68,
+            68,
+            68,
+            65,
+            61,
+            59,
+            61,
+            58
+          ]
+        },
+        "memory_busy": {
+          "rc": 0,
+          "values": [
+            40,
+            40,
+            40,
+            38,
+            36,
+            34,
+            36,
+            34
+          ]
+        }
+      },
+      "val": {
+        "ap": 0.953954684365727
+      }
+    },
+    {
+      "dtype": "fp32",
+      "k": 128,
+      "prefetch": false,
+      "rep": 1,
+      "steps": 96,
+      "warmup_loss": 1.1954435557127,
+      "loss": 0.6956493562708298,
+      "elapsed_s": 1.8921069130301476,
+      "allocated_mib": 2637.95068359375,
+      "reserved_mib": 2666.0,
+      "nvml": {
+        "kernel_busy": {
+          "rc": 0,
+          "values": [
+            66,
+            64,
+            62,
+            62,
+            56,
+            55,
+            62,
+            65,
+            66
+          ]
+        },
+        "memory_busy": {
+          "rc": 0,
+          "values": [
+            39,
+            38,
+            37,
+            37,
+            33,
+            32,
+            36,
+            38,
+            39
+          ]
+        }
+      },
+      "val": {
+        "ap": 0.953954684365727
+      }
+    },
+    {
+      "dtype": "int8",
+      "k": 128,
+      "prefetch": false,
+      "rep": 0,
+      "steps": 96,
+      "warmup_loss": 1.1953206211328506,
+      "loss": 0.6956126118699709,
+      "elapsed_s": 1.2657176153734326,
+      "allocated_mib": 2637.87744140625,
+      "reserved_mib": 2668.0,
+      "nvml": {
+        "kernel_busy": {
+          "rc": 0,
+          "values": [
+            73,
+            76,
+            73,
+            77,
+            74,
+            75
+          ]
+        },
+        "memory_busy": {
+          "rc": 0,
+          "values": [
+            52,
+            55,
+            53,
+            56,
+            54,
+            54
+          ]
+        }
+      },
+      "val": {
+        "ap": 0.9539901992869371
+      }
+    },
+    {
+      "dtype": "int8",
+      "k": 128,
+      "prefetch": true,
+      "rep": 0,
+      "steps": 96,
+      "warmup_loss": 1.1953206012646358,
+      "loss": 0.6956126155952612,
+      "elapsed_s": 1.539109393954277,
+      "allocated_mib": 2637.87744140625,
+      "reserved_mib": 2728.0,
+      "nvml": {
+        "kernel_busy": {
+          "rc": 0,
+          "values": [
+            63,
+            61,
+            61,
+            64,
+            59,
+            62,
+            62
+          ]
+        },
+        "memory_busy": {
+          "rc": 0,
+          "values": [
+            45,
+            44,
+            44,
+            46,
+            43,
+            45,
+            45
+          ]
+        }
+      },
+      "val": {
+        "ap": 0.9539901992869371
+      }
+    },
+    {
+      "dtype": "int8",
+      "k": 256,
+      "prefetch": true,
+      "rep": 0,
+      "steps": 96,
+      "warmup_loss": 1.1232881098985672,
+      "loss": 0.7022117227315903,
+      "elapsed_s": 1.8356610061600804,
+      "allocated_mib": 3402.48193359375,
+      "reserved_mib": 3568.0,
+      "nvml": {
+        "kernel_busy": {
+          "rc": 0,
+          "values": [
+            98,
+            99,
+            99,
+            99,
+            98,
+            98,
+            96,
+            98,
+            99
+          ]
+        },
+        "memory_busy": {
+          "rc": 0,
+          "values": [
+            88,
+            88,
+            88,
+            88,
+            88,
+            87,
+            85,
+            88,
+            88
+          ]
+        }
+      },
+      "val": {
+        "ap": 0.9493280687556233
+      }
+    },
+    {
+      "dtype": "int8",
+      "k": 256,
+      "prefetch": false,
+      "rep": 0,
+      "steps": 96,
+      "warmup_loss": 1.1232881148656209,
+      "loss": 0.7022117221107086,
+      "elapsed_s": 2.3266535522416234,
+      "allocated_mib": 3403.216796875,
+      "reserved_mib": 3450.0,
+      "nvml": {
+        "kernel_busy": {
+          "rc": 0,
+          "values": [
+            81,
+            80,
+            79,
+            81,
+            84,
+            79,
+            80,
+            81,
+            83,
+            82
+          ]
+        },
+        "memory_busy": {
+          "rc": 0,
+          "values": [
+            69,
+            68,
+            67,
+            69,
+            71,
+            67,
+            67,
+            68,
+            71,
+            69
+          ]
+        }
+      },
+      "val": {
+        "ap": 0.9493280687556233
+      }
+    },
+    {
+      "dtype": "int8",
+      "k": 256,
+      "prefetch": false,
+      "rep": 1,
+      "steps": 96,
+      "warmup_loss": 1.1232881148656209,
+      "loss": 0.7022117047260205,
+      "elapsed_s": 2.27355891559273,
+      "allocated_mib": 3403.216796875,
+      "reserved_mib": 3450.0,
+      "nvml": {
+        "kernel_busy": {
+          "rc": 0,
+          "values": [
+            82,
+            85,
+            83,
+            82,
+            83,
+            84,
+            83,
+            83,
+            84,
+            80
+          ]
+        },
+        "memory_busy": {
+          "rc": 0,
+          "values": [
+            69,
+            72,
+            70,
+            70,
+            71,
+            71,
+            70,
+            70,
+            71,
+            68
+          ]
+        }
+      },
+      "val": {
+        "ap": 0.9493280687556233
+      }
+    },
+    {
+      "dtype": "int8",
+      "k": 256,
+      "prefetch": true,
+      "rep": 1,
+      "steps": 96,
+      "warmup_loss": 1.1232881148656209,
+      "loss": 0.7022117301821709,
+      "elapsed_s": 1.782291578128934,
+      "allocated_mib": 3402.48193359375,
+      "reserved_mib": 3568.0,
+      "nvml": {
+        "kernel_busy": {
+          "rc": 0,
+          "values": [
+            97,
+            97,
+            97,
+            97,
+            97,
+            97,
+            97,
+            97
+          ]
+        },
+        "memory_busy": {
+          "rc": 0,
+          "values": [
+            90,
+            90,
+            90,
+            90,
+            91,
+            90,
+            90,
+            90
+          ]
+        }
+      },
+      "val": {
+        "ap": 0.9493281027969551
+      }
+    },
+    {
+      "dtype": "int8",
+      "k": 128,
+      "prefetch": true,
+      "rep": 1,
+      "steps": 96,
+      "warmup_loss": 1.1953206310669582,
+      "loss": 0.6956126062820355,
+      "elapsed_s": 1.523918379098177,
+      "allocated_mib": 2637.87744140625,
+      "reserved_mib": 2728.0,
+      "nvml": {
+        "kernel_busy": {
+          "rc": 0,
+          "values": [
+            66,
+            59,
+            61,
+            58,
+            60,
+            57,
+            68
+          ]
+        },
+        "memory_busy": {
+          "rc": 0,
+          "values": [
+            48,
+            43,
+            44,
+            42,
+            43,
+            41,
+            50
+          ]
+        }
+      },
+      "val": {
+        "ap": 0.9539901992869371
+      }
+    },
+    {
+      "dtype": "int8",
+      "k": 128,
+      "prefetch": false,
+      "rep": 1,
+      "steps": 96,
+      "warmup_loss": 1.1953205813964207,
+      "loss": 0.6956126149743795,
+      "elapsed_s": 1.2023022510111332,
+      "allocated_mib": 2637.87744140625,
+      "reserved_mib": 2668.0,
+      "nvml": {
+        "kernel_busy": {
+          "rc": 0,
+          "values": [
+            77,
+            79,
+            79,
+            80,
+            79
+          ]
+        },
+        "memory_busy": {
+          "rc": 0,
+          "values": [
+            56,
+            57,
+            57,
+            58,
+            57
+          ]
+        }
+      },
+      "val": {
+        "ap": 0.9539901992869371
+      }
+    }
+  ],
+  "profiles": [
+    {
+      "label": "window_fp32_128_0",
+      "steps": 12,
+      "wall_ms": 237.152109,
+      "kernel_union_ms": 110.300867,
+      "device_busy_ms": 149.689152,
+      "host_gather_overlaps_kernel_ms": 0.0,
+      "h2d_ms": 38.774487,
+      "h2d_bytes": 473088000,
+      "h2d_overlaps_kernel_ms": 0.0,
+      "d2h_bytes": 7372848,
+      "kernels_ms": {
+        "other": 18.652188,
+        "gemm": 34.03302,
+        "causal_conv1d": 12.610188,
+        "selective_scan_fwd": 9.863272,
+        "selective_scan_bwd": 35.142199
+      },
+      "cpu_ms": {
+        "history_lookup": 52.348023,
+        "host_gather_rows": 38.8408,
+        "forward_loss": 50.061954,
+        "backward_update": 123.760532
+      }
+    },
+    {
+      "label": "window_fp32_128_1",
+      "steps": 12,
+      "wall_ms": 292.181952,
+      "kernel_union_ms": 107.725189,
+      "device_busy_ms": 147.508838,
+      "host_gather_overlaps_kernel_ms": 0.0,
+      "h2d_ms": 39.148475,
+      "h2d_bytes": 473088000,
+      "h2d_overlaps_kernel_ms": 0.0,
+      "d2h_bytes": 7372848,
+      "kernels_ms": {
+        "other": 18.274765,
+        "gemm": 33.613233,
+        "causal_conv1d": 12.309,
+        "selective_scan_fwd": 9.732488,
+        "selective_scan_bwd": 33.795703
+      },
+      "cpu_ms": {
+        "wait_for_prefetch": 81.83705,
+        "history_lookup": 67.705919,
+        "host_gather_rows": 43.77916,
+        "forward_loss": 64.595658,
+        "backward_update": 132.309041
+      }
+    },
+    {
+      "label": "window_fp32_256_1",
+      "steps": 12,
+      "wall_ms": 331.867794,
+      "kernel_union_ms": 213.34134,
+      "device_busy_ms": 290.537328,
+      "host_gather_overlaps_kernel_ms": 45.188373,
+      "h2d_ms": 77.164245,
+      "h2d_bytes": 944947200,
+      "h2d_overlaps_kernel_ms": 0.118912,
+      "d2h_bytes": 14745648,
+      "kernels_ms": {
+        "other": 71.314932,
+        "gemm": 51.112587,
+        "causal_conv1d": 18.695473,
+        "selective_scan_fwd": 18.819563,
+        "selective_scan_bwd": 55.203782
+      },
+      "cpu_ms": {
+        "wait_for_prefetch": 44.991696,
+        "history_lookup": 112.638487,
+        "host_gather_rows": 80.244701,
+        "forward_loss": 51.664816,
+        "backward_update": 135.893285
+      }
+    },
+    {
+      "label": "window_fp32_256_0",
+      "steps": 12,
+      "wall_ms": 388.016737,
+      "kernel_union_ms": 213.156545,
+      "device_busy_ms": 291.842809,
+      "host_gather_overlaps_kernel_ms": 0.0,
+      "h2d_ms": 77.455383,
+      "h2d_bytes": 944947200,
+      "h2d_overlaps_kernel_ms": 0.0,
+      "d2h_bytes": 14745648,
+      "kernels_ms": {
+        "other": 69.87031,
+        "gemm": 50.672383,
+        "causal_conv1d": 18.675591,
+        "selective_scan_fwd": 18.824527,
+        "selective_scan_bwd": 55.113734
+      },
+      "cpu_ms": {
+        "history_lookup": 91.212498,
+        "host_gather_rows": 73.056941,
+        "forward_loss": 50.712778,
+        "backward_update": 143.960186
+      }
+    }
+  ],
+  "confirmation": [
+    {
+      "dtype": "fp32",
+      "k": 256,
+      "prefetch": false,
+      "rep": 0,
+      "steps": 96,
+      "warmup_loss": 1.1233877092599869,
+      "loss": 0.7022365443408489,
+      "elapsed_s": 3.2495024129748344,
+      "allocated_mib": 3403.2900390625,
+      "reserved_mib": 3450.0,
+      "nvml": {
+        "kernel_busy": {
+          "rc": 0,
+          "values": [
+            74,
+            73,
+            74,
+            70,
+            71,
+            74,
+            73,
+            73,
+            73,
+            73,
+            73,
+            72,
+            72,
+            72,
+            73
+          ]
+        },
+        "memory_busy": {
+          "rc": 0,
+          "values": [
+            51,
+            50,
+            51,
+            48,
+            48,
+            51,
+            50,
+            50,
+            50,
+            50,
+            50,
+            50,
+            49,
+            50,
+            50
+          ]
+        }
+      },
+      "val": {
+        "ap": 0.9493602328409072
+      }
+    },
+    {
+      "dtype": "fp32",
+      "k": 256,
+      "prefetch": true,
+      "rep": 0,
+      "steps": 96,
+      "warmup_loss": 1.1233877142270405,
+      "loss": 0.7022365437199672,
+      "elapsed_s": 2.423658663406968,
+      "allocated_mib": 3402.55517578125,
+      "reserved_mib": 3548.0,
+      "nvml": {
+        "kernel_busy": {
+          "rc": 0,
+          "values": [
+            99,
+            99,
+            99,
+            99,
+            96,
+            97,
+            92,
+            89,
+            97,
+            92,
+            80
+          ]
+        },
+        "memory_busy": {
+          "rc": 0,
+          "values": [
+            70,
+            71,
+            72,
+            71,
+            66,
+            68,
+            65,
+            59,
+            67,
+            64,
+            54
+          ]
+        }
+      },
+      "val": {
+        "ap": 0.9493602328409072
+      }
+    },
+    {
+      "dtype": "fp32",
+      "k": 128,
+      "prefetch": true,
+      "rep": 0,
+      "steps": 96,
+      "warmup_loss": 1.1954435457785924,
+      "loss": 0.695649353787303,
+      "elapsed_s": 2.2155063953250647,
+      "allocated_mib": 2637.95068359375,
+      "reserved_mib": 2708.0,
+      "nvml": {
+        "kernel_busy": {
+          "rc": 0,
+          "values": [
+            56,
+            55,
+            57,
+            55,
+            50,
+            55,
+            56,
+            43,
+            57,
+            52
+          ]
+        },
+        "memory_busy": {
+          "rc": 0,
+          "values": [
+            33,
+            32,
+            34,
+            32,
+            30,
+            32,
+            32,
+            25,
+            34,
+            31
+          ]
+        }
+      },
+      "val": {
+        "ap": 0.953954684365727
+      }
+    },
+    {
+      "dtype": "fp32",
+      "k": 128,
+      "prefetch": false,
+      "rep": 0,
+      "steps": 96,
+      "warmup_loss": 1.1954435557127,
+      "loss": 0.6956493544081847,
+      "elapsed_s": 2.0653366139158607,
+      "allocated_mib": 2637.95068359375,
+      "reserved_mib": 2666.0,
+      "nvml": {
+        "kernel_busy": {
+          "rc": 0,
+          "values": [
+            55,
+            43,
+            36,
+            43,
+            43,
+            63,
+            68,
+            71,
+            71
+          ]
+        },
+        "memory_busy": {
+          "rc": 0,
+          "values": [
+            32,
+            25,
+            21,
+            25,
+            25,
+            36,
+            40,
+            43,
+            41
+          ]
+        }
+      },
+      "val": {
+        "ap": 0.953954684365727
+      }
+    },
+    {
+      "dtype": "fp32",
+      "k": 128,
+      "prefetch": false,
+      "rep": 1,
+      "steps": 96,
+      "warmup_loss": 1.1954435259103775,
+      "loss": 0.695649353787303,
+      "elapsed_s": 1.6253172876313329,
+      "allocated_mib": 2637.95068359375,
+      "reserved_mib": 2666.0,
+      "nvml": {
+        "kernel_busy": {
+          "rc": 0,
+          "values": [
+            72,
+            71,
+            72,
+            73,
+            73,
+            72,
+            72
+          ]
+        },
+        "memory_busy": {
+          "rc": 0,
+          "values": [
+            42,
+            42,
+            43,
+            43,
+            43,
+            42,
+            42
+          ]
+        }
+      },
+      "val": {
+        "ap": 0.953954684365727
+      }
+    },
+    {
+      "dtype": "fp32",
+      "k": 128,
+      "prefetch": true,
+      "rep": 1,
+      "steps": 96,
+      "warmup_loss": 1.1954435557127,
+      "loss": 0.6956493345399698,
+      "elapsed_s": 2.1346954917535186,
+      "allocated_mib": 2637.95068359375,
+      "reserved_mib": 2708.0,
+      "nvml": {
+        "kernel_busy": {
+          "rc": 0,
+          "values": [
+            59,
+            55,
+            24,
+            37,
+            63,
+            65,
+            62,
+            61,
+            62,
+            61
+          ]
+        },
+        "memory_busy": {
+          "rc": 0,
+          "values": [
+            35,
+            32,
+            14,
+            21,
+            36,
+            39,
+            37,
+            35,
+            36,
+            36
+          ]
+        }
+      },
+      "val": {
+        "ap": 0.953954684365727
+      }
+    },
+    {
+      "dtype": "fp32",
+      "k": 256,
+      "prefetch": true,
+      "rep": 1,
+      "steps": 96,
+      "warmup_loss": 1.1233877092599869,
+      "loss": 0.7022365418573221,
+      "elapsed_s": 2.5131384655833244,
+      "allocated_mib": 3402.55517578125,
+      "reserved_mib": 3548.0,
+      "nvml": {
+        "kernel_busy": {
+          "rc": 0,
+          "values": [
+            76,
+            97,
+            98,
+            99,
+            98,
+            95,
+            97,
+            96,
+            94,
+            93,
+            69,
+            97
+          ]
+        },
+        "memory_busy": {
+          "rc": 0,
+          "values": [
+            54,
+            69,
+            68,
+            71,
+            69,
+            66,
+            67,
+            66,
+            64,
+            64,
+            47,
+            68
+          ]
+        }
+      },
+      "val": {
+        "ap": 0.9493602099020261
+      }
+    },
+    {
+      "dtype": "fp32",
+      "k": 256,
+      "prefetch": false,
+      "rep": 1,
+      "steps": 96,
+      "warmup_loss": 1.1233877042929332,
+      "loss": 0.7022365493079027,
+      "elapsed_s": 3.1972654163837433,
+      "allocated_mib": 3403.2900390625,
+      "reserved_mib": 3450.0,
+      "nvml": {
+        "kernel_busy": {
+          "rc": 0,
+          "values": [
+            73,
+            72,
+            73,
+            73,
+            74,
+            74,
+            73,
+            73,
+            73,
+            72,
+            73,
+            73,
+            72,
+            71,
+            72
+          ]
+        },
+        "memory_busy": {
+          "rc": 0,
+          "values": [
+            50,
+            49,
+            51,
+            50,
+            51,
+            50,
+            51,
+            50,
+            50,
+            49,
+            50,
+            50,
+            49,
+            49,
+            49
+          ]
+        }
+      },
+      "val": {
+        "ap": 0.9493602099020261
+      }
+    }
+  ],
+  "distinct_event_rows": {
+    "128": {
+      "slots": 921600,
+      "valid": 529493,
+      "distinct_per_batch_sum": 438058
+    },
+    "256": {
+      "slots": 1843200,
+      "valid": 927040,
+      "distinct_per_batch_sum": 763802
+    }
+  },
+  "hardware_counters": {
+    "sm_active_pct": null,
+    "dram_read_write_gbps": null,
+    "reason": "Nsight Systems error 17, ERR_NVGPUCTRPERM; RmProfilingAdminOnly=1; NVML GPM reports unsupported.",
+    "nvml_memory_busy": "fraction of sampling time during which global memory was read or written; not bandwidth",
+    "trace_busy": "union of kernel, memcpy and memset intervals inside each 12-step NVTX window",
+    "link": "PCIe Gen3 x16 maximum for this slot; H2D bytes and active copy intervals from CUPTI"
+  }
+}
