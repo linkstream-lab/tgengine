@@ -4,5 +4,5 @@ For the first release, a PyPI account owner must create a [pending Trusted Publi
 
 1. Set the distribution version in `tgengine/__init__.py`. For a PEP 440 prerelease use a version such as `0.1.0a1`.
 2. Merge the release commit and confirm the Package workflow passed. Install its wheel on a supported CUDA system and run a training preset from outside the checkout.
-3. Publish a GitHub Release for that commit using the tag `v<version>`. Include user-facing changes and the hardware and software used for GPU acceptance in the release notes.
+3. When publication is approved, enable the **Publish to PyPI** workflow in GitHub Actions, then publish a GitHub Release for that commit using the tag `v<version>`. Include user-facing changes and the hardware and software used for GPU acceptance in the release notes.
 4. The release workflow rebuilds and tests the distributions and checks the tag against wheel metadata. The publish job uses GitHub OIDC. Confirm both distributions appear on PyPI, then install the released version in a fresh environment.

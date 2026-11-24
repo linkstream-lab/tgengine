@@ -1,8 +1,6 @@
 # Reporting a vulnerability
 
-Send a [private security report](https://github.com/linkstream-lab/tgengine/security/advisories/new) to the repository maintainers. Include the affected version, impact, and the smallest example that demonstrates the issue. Remove credentials and private graph data from logs and fixtures.
-
-Use the [public issue tracker](https://github.com/linkstream-lab/tgengine/issues) for ordinary installation, training and performance bugs.
+Members with access to the private repository can report a security issue to an organization owner. If using the [repository issue tracker](https://github.com/linkstream-lab/tgengine/issues), everyone with repository access can see the report. For an issue requiring a smaller audience, contact the owner directly. Include the version, impact and a minimal example. Remove credentials and private graph data.
 
 ## Dataset and checkpoint sources
 
