@@ -9,14 +9,15 @@ from torch.nn.functional import pad
 
 from . import kernels
 from .batch import NeighborData, RawBatch
-from .edge_encoding import validate_edge_feature_encoding
+from .edge_encoding import decode_features, validate_edge_feature_encoding
 from .temporal_graph import TemporalGraph
 
 
 class EventBatches(Sequence):
     def __init__(self, table, start, end, size, width, indices=None, negatives=None, node_features=None,
-                 edge_feature_scale=None):
+                 edge_feature_scale=None, node_feature_scale=None):
         self.table = table
+        self.node_feature_scale = node_feature_scale
         self.node_features = node_features
         self.edge_feature_scale = edge_feature_scale
         self.negatives = negatives
@@ -35,13 +36,15 @@ class EventBatches(Sequence):
         if isinstance(index, slice):
             return EventBatches(self.table, self.start, self.end, self.size, self.width,
                                 self.indices[index], self.negatives, self.node_features,
-                                self.edge_feature_scale)
+                                self.edge_feature_scale, self.node_feature_scale)
         first = self.start + self.indices[index] * self.size
         sl = slice(first, min(self.end, first + self.size))
         src, dst, time, features = self.table
         neg = None if self.negatives is None else self.negatives[self.indices[index]]
         node_feat = self.node_features[src[sl]] if self.node_features is not None else None
-        edge_feat = _pad_features(_decode_features(features[sl].to(src.device), self.edge_feature_scale),
+        if self.node_feature_scale is not None:
+            node_feat = decode_features(node_feat, self.node_feature_scale)
+        edge_feat = _pad_features(decode_features(features[sl].to(src.device), self.edge_feature_scale),
                                   self.width)
         return RawBatch(src[sl], dst[sl], time[sl], edge_feat,
                         neg=neg, node_feat=node_feat)
@@ -61,10 +64,6 @@ class EventBatches(Sequence):
 
 def _pad_features(values, width):
     return pad(values, (0, width - values.shape[-1])) if width != values.shape[-1] else values
-
-
-def _decode_features(values, scale):
-    return values.float().mul_(scale) if scale is not None else values
 
 
 def _place_features(features, device, placement, reserve):
@@ -113,7 +112,7 @@ def _unique_host_features(features, event_rows, mask, width, scale):
             if padding:
                 inverse = (inverse - 1).clamp_min_(0)
             values = packed[inverse].masked_fill_(~mask.unsqueeze(-1), 0)
-    return _decode_features(_pad_features(values, width), scale)
+    return decode_features(_pad_features(values, width), scale)
 
 
 def _offset_dtype(num_relations):
@@ -240,7 +239,7 @@ class IndexedHistory(TemporalGraph):
         if train_rows is not None:
             train.rows = train_rows
         batches = [EventBatches(graph.table, a, b, batch_size, width, node_features=node_features,
-                                edge_feature_scale=edge_feature_scale)
+                                edge_feature_scale=edge_feature_scale, node_feature_scale=ds.node_feature_scale)
                    for a, b in zip(bounds, bounds[1:])]
         return train, graph, batches
 
@@ -274,7 +273,7 @@ class IndexedHistory(TemporalGraph):
             ids, ts, values, mask = kernels.indexed_recent_features(
                 self._offsets, self.rows, self.table, self.counts, nodes, times, k, width,
             )
-            return NeighborData(ids, ts, _decode_features(values, self.edge_feature_scale), mask)
+            return NeighborData(ids, ts, decode_features(values, self.edge_feature_scale), mask)
         host_features = include_edge_feat and features.device != nodes.device
         if nodes.is_cuda and kernels.HAS_TRITON and k > 0:
             event_rows, ts, mask = kernels.indexed_recent(self._offsets, self.rows, event_time,
@@ -313,4 +312,4 @@ class IndexedHistory(TemporalGraph):
             values = _pad_features(features[safe].masked_fill(~mask.unsqueeze(-1), 0), self.edge_feat_dim)
         else:
             values = features.new_empty((*mask.shape, 0), device=nodes.device)
-        return NeighborData(neighbors, ts, _decode_features(values, self.edge_feature_scale), mask)
+        return NeighborData(neighbors, ts, decode_features(values, self.edge_feature_scale), mask)

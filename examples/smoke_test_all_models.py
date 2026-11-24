@@ -127,7 +127,7 @@ def main():
 
     d_edge = dataset.edge_feat_dim
     n = dataset.num_nodes
-    nf = dataset.node_feat  # may be None
+    nf = dataset.decoded_node_features()
 
     models = {
         "DyGFormer":  DyGFormer(d_model=64, d_edge=d_edge, d_time=32, d_channel=32,

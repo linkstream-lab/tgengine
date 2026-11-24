@@ -183,7 +183,7 @@ def main():
     # Compute valid dst nodes from training set (matching DyGLib)
     train_dst = ds.dst[:ds.train_end]
     valid_dst_nodes = torch.unique(train_dst)
-    node_feat = ds.node_feat  # may be None if no node features
+    node_feat = ds.decoded_node_features()
     if node_feat is not None:
         print(f"  Node features: {node_feat.shape}, valid dst nodes: {len(valid_dst_nodes)}")
     else:

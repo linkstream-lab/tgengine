@@ -25,10 +25,10 @@ def test_features_follow_event_ids_across_splits(tmp_path, id_base, padded):
     np.save(base / "ml_toy.npy", features)
 
     ds = load_dataset("toy", tmp_path)
-    torch.testing.assert_close(ds.edge_feat[:, 0], ds.time.float())
+    torch.testing.assert_close(ds.decoded_edge_features("cpu")[:, 0], ds.time.float())
     held = ds.inductive_edges
     assert held is not None
-    torch.testing.assert_close(held["edge_feat"][:, 0], held["time"].float())
+    torch.testing.assert_close(held["edge_feat"][:, 0].float() * held["edge_feature_scale"], held["time"].float())
     assert len(ds.time) + len(held["time"]) == n
 
 
@@ -40,7 +40,7 @@ def test_jodie_download_produces_loadable_features(tmp_path, monkeypatch):
 
     monkeypatch.setattr(download, "_download_file", write_raw)
     ds = load_dataset("wikipedia", tmp_path)
-    torch.testing.assert_close(ds.edge_feat[:, 0], ds.time.float())
+    torch.testing.assert_close(ds.decoded_edge_features("cpu")[:, 0], ds.time.float())
     assert (ds.edge_feat[:, 1] == 7).all()
     assert ds.src.max() < ds.dst.min()
     assert ds.node_feat.shape[0] == ds.num_nodes

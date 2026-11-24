@@ -73,7 +73,7 @@ def run_one(dataset_name: str, model_name: str, epochs: int = 100, patience: int
         K = max(4, int(K * 8.0 / mem_gb))
         print(f"  K auto-reduced to {K}")
 
-    model = _build_model(model_name, ds.num_nodes, ds.edge_feat_dim, K, ds.node_feat,
+    model = _build_model(model_name, ds.num_nodes, ds.edge_feat_dim, K, ds.decoded_node_features(),
                           dataset_name=dataset_name)
     graph = TemporalGraph(ds.num_nodes, edge_feat_dim=ds.edge_feat_dim, device=device)
 

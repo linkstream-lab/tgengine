@@ -183,7 +183,7 @@ def eval_on_domain(model, ds, info, args):
     # Load all splits into eval graph (remapped to mixed ID space + normalized time)
     src_all = ds.src.to(args.device) + offset
     dst_all = ds.dst.to(args.device) + offset
-    feat_all = ds.edge_feat.to(args.device) if ds.edge_feat is not None else None
+    feat_all = ds.decoded_edge_features(args.device)
     # Load train+val+test edges for eval graph (DyGLib protocol: full neighbor)
     eval_graph.advance(src_all, dst_all, t_norm, feat_all)
     eval_graph.freeze_csr()

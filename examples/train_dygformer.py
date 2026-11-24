@@ -49,7 +49,7 @@ def main():
           f"  d_node={ds.node_feat_dim if ds.node_feat is not None else 'N/A'}")
 
     # Node features from dataset (already loaded by load_dataset from ml_{dataset}_node.npy)
-    node_feat = ds.node_feat
+    node_feat = ds.decoded_node_features()
 
     K = 63  # max_input_sequence_length - 1, matching DyGLib (64 total with self)
 

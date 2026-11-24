@@ -46,7 +46,7 @@ def build_model(name: str, ds, K: int, device: str):
             d_model=172, d_edge=ds.edge_feat_dim,
             d_time=100, d_channel=50,
             K=K, n_layers=2, patch_size=2,
-            node_feat=ds.node_feat, num_nodes=ds.num_nodes,
+            node_feat=ds.decoded_node_features(), num_nodes=ds.num_nodes,
         )
     elif name == "graphmixer":
         from tgengine.models.graphmixer import GraphMixer

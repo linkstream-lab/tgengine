@@ -36,7 +36,7 @@ import torch
 from torch import Tensor
 
 from .batch import RawBatch
-from .edge_encoding import encode_edge_rows, validate_edge_feature_encoding
+from .edge_encoding import decode_features, load_feature_rows, validate_edge_feature_encoding
 
 PAD_FEAT_DIM = 172
 
@@ -85,6 +85,19 @@ class TemporalDataset:
     val_time: float = 0.0    # timestamp at train/val boundary
     test_time: float = 0.0   # timestamp at val/test boundary
     edge_feature_scale: float | None = None
+    node_feature_scale: float | None = None
+
+    def decoded_node_features(self, device="cpu") -> Tensor | None:
+        """Return physical node values on the requested device."""
+        if self.node_feat is None:
+            return None
+        return decode_features(self.node_feat.to(device), self.node_feature_scale)
+
+    def decoded_edge_features(self, device="cpu") -> Tensor | None:
+        """Return physical edge values on the requested device."""
+        if self.edge_feat is None:
+            return None
+        return decode_features(self.edge_feat.to(device), self.edge_feature_scale)
 
     @property
     def edge_feat_dim(self) -> int:
@@ -173,8 +186,10 @@ class TemporalDataset:
             if self.node_feat is not None:
                 fields["node_feat"] = self.node_feat[src]
             block = {key: tensor.to(device, copy=True) for key, tensor in fields.items()}
+            if self.node_feature_scale is not None:
+                block["node_feat"] = decode_features(block["node_feat"], self.node_feature_scale)
             if self.edge_feature_scale is not None:
-                block["edge_feat"] = block["edge_feat"].float().mul_(self.edge_feature_scale)
+                block["edge_feat"] = decode_features(block["edge_feat"], self.edge_feature_scale)
             for i in range(0, stop - offset, batch_size):
                 batches.append(RawBatch(**{key: tensor[i:i + batch_size] for key, tensor in block.items()}))
         return batches
@@ -244,7 +259,8 @@ def load_dataset(
     load_features: bool = True,
     edge_columns: list[str] | None = None,
     load_eval_negatives: bool = True,
-    edge_feature_dtype: str | None = None,
+    node_feature_dtype: str = "auto",
+    edge_feature_dtype: str | None = "auto",
     edge_feature_scale: float | None = None,
 ) -> TemporalDataset:
     """Load a CTDG dataset. Unified entry point for all dataset families.
@@ -265,7 +281,9 @@ def load_dataset(
         load_features: load raw edge and node attributes alongside the event history.
         edge_columns: ordered numeric TGB CSV attributes to keep at their physical width.
         load_eval_negatives: read fixed TGB/TGB-Seq evaluation candidates when available.
-        edge_feature_dtype: "int8" for signed edge feature codes.
+        node_feature_dtype: "auto" for precision-checked INT8, or "float32".
+        edge_feature_dtype: "auto" checks INT8 reconstruction against training-column
+            variation. Use "float32" to preserve values, or "int8" with a fixed scale.
         edge_feature_scale: dequantization step in physical feature units. Numeric
             inputs are divided by this step and rounded to nearest with ties to even.
             Signed int8 NPY inputs are read as codes. For TGB, use an
@@ -281,6 +299,8 @@ def load_dataset(
       - ``tgbseq-*`` → TGB-Seq (with fixed neg samples for MRR)
       - others → DyGLib format (inductive eval split)
     """
+    if node_feature_dtype not in ("auto", "float32"):
+        raise ValueError("node_feature_dtype must be auto or float32")
     scale = validate_edge_feature_encoding(edge_feature_dtype, edge_feature_scale)
     if scale is not None and not load_features:
         raise ValueError("edge_feature_dtype requires raw edge features")
@@ -307,34 +327,43 @@ def load_dataset(
     # Dispatch by dataset family
     if dataset_name.startswith("tgbl-"):
         return _load_tgb_csv(dataset_name, base, val_ratio, test_ratio, split_strategy, load_features,
-                             edge_columns, load_eval_negatives, scale)
+                             edge_columns, load_eval_negatives, scale, edge_feature_dtype, node_feature_dtype)
     elif dataset_name.startswith("tgbseq-"):
         return _load_tgbseq_csv(dataset_name, base, val_ratio, test_ratio, split_strategy, load_features,
-                                load_eval_negatives, scale)
+                                load_eval_negatives, scale, edge_feature_dtype)
     else:
         return _load_dyglib(dataset_name, base, val_ratio, test_ratio, split_strategy, load_features,
-                            scale)
+                            scale, edge_feature_dtype, node_feature_dtype)
 
 
-def _encode_npy_rows(features: np.ndarray, rows: np.ndarray, scale: float, *, min_width: int = 0) -> Tensor:
-    if features.ndim != 2 or features.shape[1] == 0 or features.dtype.kind not in "fiu":
-        raise ValueError("An int8 edge feature NPY file requires a nonempty numeric row width")
-    width = features.shape[1]
-    return torch.from_numpy(encode_edge_rows(
-        features.__getitem__, rows, width, max(min_width, width), scale,
-        preencoded=features.dtype == np.int8,
-    ))
+def _feature_table(source, rows, calibration_rows, dtype, scale, min_width=0, columns=None):
+    if source.ndim != 2 or source.shape[1] == 0:
+        raise ValueError("Features require a nonempty numeric row width")
+    if isinstance(source, np.ndarray):
+        if source.dtype.kind not in "fiu":
+            raise ValueError("Features require numeric values")
+        read = source.__getitem__
+        preencoded = source.dtype == np.int8
+    else:
+        if any(c not in source or source[c].dtype.kind not in "fiu" for c in columns):
+            raise ValueError("Edge features require numeric CSV feature columns")
+        positions = source.columns.get_indexer(columns)
+
+        def read(indices):
+            return source.iloc[indices].iloc[:, positions].to_numpy()
+        preencoded = False
+    width = source.shape[1] if columns is None else len(columns)
+    values, step = load_feature_rows(read, rows, width, max(min_width, width),
+                                    calibration_rows, dtype, scale, preencoded=preencoded)
+    return torch.from_numpy(values), step
 
 
-def _encode_csv_rows(df, columns: list[str], rows: np.ndarray, width: int, scale: float) -> Tensor:
-    if not columns or any(col not in df or df[col].dtype.kind not in "fiu" for col in columns):
-        raise ValueError("int8 edge features require numeric CSV feature columns")
-    indices = df.columns.get_indexer(columns)
-
-    def read_rows(block_rows):
-        return df.iloc[block_rows].iloc[:, indices].to_numpy(dtype=np.float64)
-
-    return torch.from_numpy(encode_edge_rows(read_rows, rows, len(columns), width, scale))
+def _node_feature_table(source, src_train, dst_train, dtype):
+    rows = np.arange(len(source))
+    seen = np.zeros(len(source), dtype=bool)
+    seen[src_train] = True
+    seen[dst_train] = True
+    return _feature_table(source, rows, rows[seen], dtype, None, PAD_FEAT_DIM)
 
 
 def _dyglib_feature_rows(events, num_features: int):
@@ -360,7 +389,8 @@ def _dyglib_feature_rows(events, num_features: int):
 
 def _load_dyglib(
     dataset_name: str, base: Path, val_ratio: float, test_ratio: float,
-    split_strategy: str = "event", load_features: bool = True, scale: float | None = None,
+    split_strategy: str = "event", load_features: bool = True, scale: float | None = None, dtype: str | None = "auto",
+    node_dtype: str = "auto",
 ) -> TemporalDataset:
     """Load DyGLib-format dataset with configurable splits + inductive eval."""
     import pandas as pd
@@ -377,29 +407,9 @@ def _load_dyglib(
     dst = df["i"].values.astype(np.int64)
     time_vals = df["ts"].values.astype(np.float64)
 
-    # ---- feature loading & padding to 172 ----
-    node_feat = None
-    node_path = base / f"ml_{dataset_name}_node.npy"
-    if load_features and node_path.exists():
-        node_feat = torch.from_numpy(np.load(str(node_path))).float()
-        if node_feat.shape[1] < PAD_FEAT_DIM:
-            pad = torch.zeros(node_feat.shape[0], PAD_FEAT_DIM - node_feat.shape[1])
-            node_feat = torch.cat([node_feat, pad], dim=1)
-
-    edge_feat = None
     feat_path = base / f"ml_{dataset_name}.npy"
-    if scale is not None:
-        if not feat_path.exists():
-            raise ValueError(f"int8 DyGLib edge features require {feat_path}")
-        features = np.load(feat_path, mmap_mode="r")
-        feature_rows = _dyglib_feature_rows(df, len(features))
-    elif load_features and feat_path.exists():
-        features = np.load(feat_path)
-        feature_rows = _dyglib_feature_rows(df, len(features))
-        edge_feat = torch.from_numpy(features).float()
-        if edge_feat.shape[1] < PAD_FEAT_DIM:
-            pad = torch.zeros(edge_feat.shape[0], PAD_FEAT_DIM - edge_feat.shape[1])
-            edge_feat = torch.cat([edge_feat, pad], dim=1)
+    if scale is not None and not feat_path.exists():
+        raise ValueError(f"int8 DyGLib edge features require {feat_path}")
 
     num_nodes = max(src.max(), dst.max()) + 1
     num_edges = len(src)
@@ -446,29 +456,30 @@ def _load_dyglib(
     val_end = train_end + int(val_mask.sum())
     inductive_train_mask = (time_vals <= val_time) & ~observed_mask
     inductive_idx = np.where(inductive_train_mask)[0]
-    if len(inductive_idx) > 0:
-        ind_src = torch.from_numpy(src[inductive_idx]).long()
-        ind_dst = torch.from_numpy(dst[inductive_idx]).long()
-        ind_time = torch.from_numpy(time_vals[inductive_idx]).double()
-        if scale is not None:
-            ind_ef = _encode_npy_rows(
-                features, feature_rows[inductive_idx], scale, min_width=PAD_FEAT_DIM,
-            )
-        else:
-            ind_ef = edge_feat[feature_rows[inductive_idx]] if edge_feat is not None else None
-        inductive_edges = {"src": ind_src, "dst": ind_dst, "time": ind_time, "edge_feat": ind_ef}
+    node_feat = node_scale = None
+    node_path = base / f"ml_{dataset_name}_node.npy"
+    if load_features and node_path.exists():
+        node_feat, node_scale = _node_feature_table(np.load(node_path, mmap_mode="r"),
+                                                   src[train_mask], dst[train_mask], node_dtype)
+    edge_feat_t = ind_ef = None
+    if load_features and feat_path.exists():
+        features = np.load(feat_path, mmap_mode="r")
+        feature_rows = _dyglib_feature_rows(df, len(features))
+        rows = feature_rows[np.concatenate((order, inductive_idx))]
+        table, scale = _feature_table(features, rows, rows[:train_end], dtype, scale, PAD_FEAT_DIM)
+        edge_feat_t, ind_ef = table[:len(order)], table[len(order):]
+    inductive_edges = None
+    if len(inductive_idx):
+        inductive_edges = {"src": torch.from_numpy(src[inductive_idx]).long(),
+                           "dst": torch.from_numpy(dst[inductive_idx]).long(),
+                           "time": torch.from_numpy(time_vals[inductive_idx]).double(),
+                           "edge_feat": ind_ef}
         if scale is not None:
             inductive_edges["edge_feature_scale"] = scale
-    else:
-        inductive_edges = None
 
     src_t = torch.from_numpy(src[order]).long()
     dst_t = torch.from_numpy(dst[order]).long()
     time_t = torch.from_numpy(time_vals[order]).double()
-    if scale is not None:
-        edge_feat_t = _encode_npy_rows(features, feature_rows[order], scale, min_width=PAD_FEAT_DIM)
-    else:
-        edge_feat_t = edge_feat[feature_rows[order]] if edge_feat is not None else None
     new_node_val_t = torch.from_numpy(new_node_val_mask[order])
     new_node_test_t = torch.from_numpy(new_node_test_mask[order])
 
@@ -499,7 +510,7 @@ def _load_dyglib(
         new_node_val_mask=new_node_val_t,
         new_node_test_mask=new_node_test_t,
         inductive_edges=inductive_edges,
-        edge_feature_scale=scale,
+        edge_feature_scale=scale, node_feature_scale=node_scale,
         split_strategy=split_strategy,
         val_time=val_time,
         test_time=test_time,
@@ -518,7 +529,7 @@ def _load_tgb_csv(
     dataset_name: str, base: Path, val_ratio: float, test_ratio: float,
     split_strategy: str = "event", load_features: bool = True,
     edge_columns: list[str] | None = None, load_eval_negatives: bool = True,
-    scale: float | None = None,
+    scale: float | None = None, dtype: str | None = "auto", node_dtype: str = "auto",
 ) -> TemporalDataset:
     """Load TGB dataset from original edgelist CSV + fixed negative samples.
 
@@ -597,24 +608,27 @@ def _load_tgb_csv(
     src_t = torch.from_numpy(src[order]).long()
     dst_t = torch.from_numpy(dst[order]).long()
     time_t = torch.from_numpy(time_vals[order]).double()
-    if scale is None:
-        if edge_columns is not None:
-            edge_feat_t = torch.from_numpy(
-                df[edge_columns].iloc[event_rows].to_numpy(dtype=np.float32, copy=True),
-            ).contiguous()
-        else:
-            edge_feat_t = _load_tgb_edge_features(base, df, meta_cols, event_rows) if load_features else None
-        edge_feat_ordered = edge_feat_t[order] if edge_feat_t is not None else None
-    elif encoded_npy is not None:
-        features = np.load(encoded_npy, mmap_mode="r")
-        if features.ndim != 2 or len(features) not in (num_edges, num_edges + 1):
-            raise ValueError(f"{encoded_npy} requires one feature row per CSV event, optionally with a leading padding row")
-        edge_feat_ordered = _encode_npy_rows(features, event_rows[order] + len(features) - num_edges, scale)
-    else:
-        columns = edge_columns if edge_columns is not None else _numeric_feature_columns(df, meta_cols)
-        edge_feat_ordered = _encode_csv_rows(df, columns, event_rows[order], len(columns), scale)
-
     train_end = int(train_mask.sum())
+    edge_feat_ordered = None
+    if load_features:
+        rows = event_rows[order]
+        source = None
+        columns = None
+        if edge_columns is None:
+            sidecar = _tgb_edge_sidecar(base, encoded_npy, num_edges)
+            if sidecar is not None:
+                source, sorted_rows = sidecar
+                rows = (order if sorted_rows else rows) + len(source) - num_edges
+        if source is None:
+            columns = edge_columns if edge_columns is not None else _numeric_feature_columns(df, meta_cols)
+            if columns:
+                source = df
+            elif scale is not None:
+                raise ValueError("int8 edge features require numeric CSV feature columns")
+        if source is not None:
+            min_width = PAD_FEAT_DIM if edge_columns is None and scale is None else 0
+            edge_feat_ordered, scale = _feature_table(source, rows, rows[:train_end], dtype, scale, min_width, columns)
+
     val_end = train_end + int(val_mask.sum())
 
     # Load fixed negative samples (keyed by original node IDs — no reindex needed)
@@ -622,7 +636,8 @@ def _load_tgb_csv(
     test_neg = _load_neg_pkl(base, "test") if load_eval_negatives else None
 
     # Node features (from node_feat CSV if present)
-    node_feat = _load_tgb_node_features(base, num_nodes) if load_features else None
+    node_feat, node_scale = (_load_tgb_node_features(base, src, dst, train_mask, node_dtype)
+                             if load_features else (None, None))
 
     _print_split_summary(
         dataset_name=dataset_name,
@@ -646,7 +661,7 @@ def _load_tgb_csv(
         train_end=train_end, val_end=val_end,
         val_neg_candidates=val_neg,
         test_neg_candidates=test_neg,
-        edge_feature_scale=scale,
+        edge_feature_scale=scale, node_feature_scale=node_scale,
         split_strategy=split_strategy,
         val_time=val_time,
         test_time=test_time,
@@ -656,7 +671,7 @@ def _load_tgb_csv(
 def _load_tgbseq_csv(
     dataset_name: str, base: Path, val_ratio: float, test_ratio: float,
     split_strategy: str = "event", load_features: bool = True, load_eval_negatives: bool = True,
-    scale: float | None = None,
+    scale: float | None = None, dtype: str | None = "auto",
 ) -> TemporalDataset:
     """Load TGB-Seq dataset from original CSV, preserving the split column.
 
@@ -718,14 +733,6 @@ def _load_tgbseq_csv(
     meta_cols = {"u", "i", "ts", "split", "label", "idx"}
     feat_cols = _numeric_feature_columns(df, meta_cols)
 
-    edge_feat_t: Optional[Tensor] = None
-    if scale is None and load_features and feat_cols:
-        feats = df[feat_cols].values.astype(np.float32)
-        edge_feat_t = torch.from_numpy(feats).float()
-        if edge_feat_t.shape[1] < PAD_FEAT_DIM:
-            pad = torch.zeros(num_edges, PAD_FEAT_DIM - edge_feat_t.shape[1])
-            edge_feat_t = torch.cat([edge_feat_t, pad], dim=1)
-
     # Reorder: train | val | test
     order = np.concatenate([
         np.where(train_mask)[0],
@@ -737,10 +744,11 @@ def _load_tgbseq_csv(
     src_t = torch.from_numpy(src[order]).long()
     dst_t = torch.from_numpy(dst[order]).long()
     time_t = torch.from_numpy(time_vals[order]).double()
-    if scale is not None:
-        edge_feat_ordered = _encode_csv_rows(df, feat_cols, order, max(PAD_FEAT_DIM, len(feat_cols)), scale)
-    else:
-        edge_feat_ordered = edge_feat_t[order] if edge_feat_t is not None else None
+    edge_feat_ordered = None
+    if feat_cols and load_features:
+        edge_feat_ordered, scale = _feature_table(df, order, order[:train_end], dtype, scale, PAD_FEAT_DIM, feat_cols)
+    elif scale is not None:
+        raise ValueError("int8 edge features require numeric CSV feature columns")
 
     # Load fixed negative samples (npy)
     test_neg = _load_neg_npy(base) if load_eval_negatives else None
@@ -776,72 +784,40 @@ def _numeric_feature_columns(df, meta_cols: set) -> list[str]:
             and df[c].dtype in (np.float64, np.float32, np.int64, np.int32)]
 
 
-def _load_tgb_edge_features(
-    base: Path, df, meta_cols: set, event_rows: np.ndarray,
-) -> Optional[Tensor]:
-    """Load TGB edge features from pkl/npy file, or extract from CSV columns.
-
-    TGB datasets often have a pre-processed edge feature file (ml_*_edge.pkl
-    or similar). If not found, falls back to numeric CSV columns.
-    """
+def _tgb_edge_sidecar(base, explicit_npy, num_edges):
     import pickle
 
-    num_edges = len(event_rows)
-    # Try pkl edge feature file
-    for pattern in ["*_edge*.pkl", "*_edge*.npy"]:
-        candidates = sorted(base.glob(pattern))
-        if candidates:
-            path = candidates[0]
-            if path.suffix == ".pkl":
-                with open(path, "rb") as f:
-                    arr = pickle.load(f)
-            else:
-                arr = np.load(str(path), allow_pickle=True)
-            if isinstance(arr, np.ndarray):
-                feat = torch.from_numpy(arr.astype(np.float32)).float()
-                if feat.shape[0] == num_edges + 1:
-                    feat = feat[1:]  # strip zero-row if present
-                if feat.shape[0] == num_edges:
-                    if path.suffix == ".npy":
-                        feat = feat[event_rows]
-                    if feat.shape[1] < PAD_FEAT_DIM:
-                        pad = torch.zeros(num_edges, PAD_FEAT_DIM - feat.shape[1])
-                        feat = torch.cat([feat, pad], dim=1)
-                    return feat
-
-    # Fallback: numeric columns from CSV
-    feat_cols = _numeric_feature_columns(df, meta_cols)
-    if feat_cols:
-        feats = df[feat_cols].iloc[event_rows].values.astype(np.float32)
-        feat = torch.from_numpy(feats).float()
-        if feat.shape[1] < PAD_FEAT_DIM:
-            pad = torch.zeros(num_edges, PAD_FEAT_DIM - feat.shape[1])
-            feat = torch.cat([feat, pad], dim=1)
-        return feat
-
+    paths = [explicit_npy] if explicit_npy else [
+        path for pattern in ("*_edge*.pkl", "*_edge*.npy") for path in sorted(base.glob(pattern))
+    ]
+    for path in paths:
+        if path.suffix == ".pkl":
+            with path.open("rb") as stream:
+                features = pickle.load(stream)
+        else:
+            features = np.load(path, mmap_mode="r")
+        if isinstance(features, np.ndarray) and features.ndim == 2 and len(features) in (num_edges, num_edges + 1):
+            # PKL follows chronological order, NPY follows the original CSV rows.
+            return features, path.suffix == ".pkl"
+        if explicit_npy:
+            raise ValueError(f"{path} requires one feature row per CSV event, optionally with a leading padding row")
     return None
 
 
-def _load_tgb_node_features(base: Path, num_nodes: int) -> Optional[Tensor]:
-    """Load TGB node features from CSV if present."""
+def _load_tgb_node_features(base, src, dst, train_mask, dtype):
     import pandas as pd
 
     candidates = sorted(base.glob("*node_feat*"))
-    if not candidates:
-        return None
-    path = candidates[0]
-    if path.suffix == ".csv":
-        nf = pd.read_csv(str(path))
-        arr = nf.iloc[:, 1:].values.astype(np.float32)
-    elif path.suffix == ".npy":
-        arr = np.load(str(path)).astype(np.float32)
-    else:
-        return None
-    node_feat = torch.from_numpy(arr).float()
-    if node_feat.shape[1] < PAD_FEAT_DIM:
-        pad = torch.zeros(node_feat.shape[0], PAD_FEAT_DIM - node_feat.shape[1])
-        node_feat = torch.cat([node_feat, pad], dim=1)
-    return node_feat
+    if candidates:
+        path = candidates[0]
+        if path.suffix == ".csv":
+            source = pd.read_csv(path).iloc[:, 1:].to_numpy()
+        elif path.suffix == ".npy":
+            source = np.load(path, mmap_mode="r")
+        else:
+            return None, None
+        return _node_feature_table(source, src[train_mask], dst[train_mask], dtype)
+    return None, None
 
 
 def _load_neg_pkl(base: Path, split: str) -> Optional[Tensor]:

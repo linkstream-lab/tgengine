@@ -400,7 +400,7 @@ def test_selected_columns(tmp_path):
     (path / "edgelist.csv").write_text("src,dst,ts,words,cycle,score\n0,1,11,3,4,9\n1,2,12,2,0,8\n")
     (path / "val_ns.pkl").write_bytes(b"not requested")
     ds = load_dataset("tgbl-local", str(tmp_path), edge_columns=["cycle", "words"], load_eval_negatives=False)
-    torch.testing.assert_close(ds.edge_feat, torch.tensor([[4., 3.], [0., 2.]]))
+    torch.testing.assert_close(ds.decoded_edge_features("cpu"), torch.tensor([[4., 3.], [0., 2.]]))
     for bad in ([], ["words", "words"], ["src"]):
         with pytest.raises(ValueError):
             load_dataset("tgbl-local", str(tmp_path), edge_columns=bad)

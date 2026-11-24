@@ -54,7 +54,7 @@ def test_npy_features_keep_physical_width_and_follow_original_csv_rows(base, pad
     torch.testing.assert_close(dataset.edge_feat, torch.from_numpy(codes[[1, 2, 0]]))
     torch.testing.assert_close(dataset.src, torch.tensor([1, 2, 0]))
     if dtype == np.float32:
-        raw = load_dataset(base.name, base.parent)
+        raw = load_dataset(base.name, base.parent, edge_feature_dtype="float32")
         torch.testing.assert_close(raw.time, dataset.time)
         torch.testing.assert_close(raw.edge_feat[:, :width], dataset.edge_feat.float() * 0.5)
 
@@ -101,7 +101,7 @@ def test_dyglib_preserves_code_alignment_in_inductive_replay(tmp_path):
     np.save(base / "ml_toy.npy", np.arange(81, dtype=np.int8)[:, None])
 
     dataset = load(base)
-    raw = load_dataset(base.name, base.parent)
+    raw = load_dataset(base.name, base.parent, edge_feature_dtype="float32")
 
     torch.testing.assert_close(dataset.edge_feat[:, 0], dataset.time.to(torch.int8))
     torch.testing.assert_close(dataset.time, raw.time)
@@ -122,7 +122,7 @@ def test_tgbseq_preserves_preset_splits_with_encoded_csv(tmp_path):
     )
 
     dataset = load(base)
-    raw = load_dataset(base.name, base.parent)
+    raw = load_dataset(base.name, base.parent, edge_feature_dtype="float32")
 
     assert (dataset.train_size, dataset.val_size, dataset.test_size) == (2, 1, 1)
     torch.testing.assert_close(dataset.time, raw.time)
@@ -149,3 +149,50 @@ def test_legacy_engine_decodes_heldout_codes_during_preload():
     history = engine._eval_graph.recent(torch.tensor([2]), torch.tensor([3.0], dtype=torch.float64), k=2)
 
     torch.testing.assert_close(history.edge_feats[history.mask], torch.tensor([[-2.5]]))
+
+
+def test_default_int8_calibration_and_precision_fallback(base):
+    csv = base / "edgelist.csv"
+    csv.write_text("src,dst,ts,value\n" + "".join(
+        f"0,1,{i},{v}\n" for i, v in enumerate([0.0, -0.5, 0.25, 1.0, 0.5, 0.6, 0.25, 1.0])
+    ))
+    ds = load_dataset(base.name, base.parent, edge_columns=["value"])
+    ref = load_dataset(base.name, base.parent, edge_columns=["value"], edge_feature_dtype="float32")
+    assert ds.edge_feat.dtype == torch.int8
+    assert ds.edge_feature_scale == pytest.approx(1 / 127)
+    torch.testing.assert_close(ds.decoded_edge_features("cpu"), ref.edge_feat, rtol=0, atol=0.004)
+    with csv.open("a") as stream:
+        stream.write("0,1,8,10000\n")
+    fallback = load_dataset(base.name, base.parent, edge_columns=["value"])
+    assert fallback.edge_feat.dtype == torch.float32 and fallback.edge_feature_scale is None
+    torch.testing.assert_close(fallback.edge_feat[:-1], ref.edge_feat)
+    assert fallback.edge_feat[-1].item() == 10000
+
+
+def test_default_preserves_subtle_variation_and_nonfinite_values(base):
+    (base / "edgelist.csv").write_text(
+        "src,dst,ts,large,subtle\n0,1,1,5000,0.11\n0,2,2,5000,0.12\n0,1,3,5000,0.11\n"
+    )
+    ds = load_dataset(base.name, base.parent)
+    assert ds.edge_feature_scale is None
+    torch.testing.assert_close(ds.edge_feat[:, 1], torch.tensor([0.11, 0.12, 0.11]))
+    (base / "edgelist.csv").write_text("src,dst,ts,a\n0,1,1,0\n0,1,2,1\n0,1,3,nan\n")
+    ds = load_dataset(base.name, base.parent)
+    assert ds.edge_feature_scale is None and torch.isnan(ds.edge_feat[-1, 0])
+
+
+def test_node_storage_decodes_at_batch_and_model_boundaries(base):
+    from tgengine.core.indexed_history import IndexedHistory
+
+    (base / "edgelist.csv").write_text("src,dst,ts,weight\n0,1,1,1\n1,2,2,3\n2,0,3,4\n")
+    values = np.array([[0.5], [-1.0], [0.25]], dtype=np.float32)
+    np.save(base / "node_feat.npy", values)
+    ds = load_dataset(base.name, base.parent)
+    assert ds.node_feat.dtype == ds.edge_feat.dtype == torch.int8
+    assert ds.node_feature_scale == 1 / 128
+    ref = load_dataset(base.name, base.parent, node_feature_dtype="float32")
+    torch.testing.assert_close(ds.decoded_node_features(), ref.node_feat)
+    raw = ds.get_batches("train", 1, "cpu")[0]
+    _, _, splits = IndexedHistory.from_dataset(ds, 1, ds.edge_feat_dim, "cpu")
+    torch.testing.assert_close(splits[0][:1][0].node_feat, ref.node_feat[raw.src])
+    torch.testing.assert_close(raw.node_feat, ref.node_feat[raw.src])

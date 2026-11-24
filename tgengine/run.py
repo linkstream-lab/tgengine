@@ -115,7 +115,7 @@ def train_from_config(cfg: dict) -> dict[str, float]:
             raise ValueError(f"{section} must be a mapping")
     data_cfg = cfg.get("data", {})
     _check_keys("data", data_cfg, {"root", "dataset", "edge_columns", "compact_edge_features",
-                                    "edge_feature_device", "edge_feature_dtype", "edge_feature_scale",
+                                    "edge_feature_device", "node_feature_dtype", "edge_feature_dtype", "edge_feature_scale",
                                     "training_reserve_gib", "host_feature_transfer"})
     if not data_cfg.get("dataset"):
         raise ValueError("Missing data.dataset")
@@ -173,9 +173,17 @@ def train_from_config(cfg: dict) -> dict[str, float]:
     options = {"load_eval_negatives": "eval" not in cfg or eval_name == "mrr"}
     if columns is not None:
         options["edge_columns"] = columns
+    if "node_feature_dtype" in data_cfg:
+        options["node_feature_dtype"] = data_cfg["node_feature_dtype"]
+    if "edge_feature_dtype" in data_cfg:
+        options["edge_feature_dtype"] = data_cfg["edge_feature_dtype"]
     if scale is not None:
-        options.update(edge_feature_dtype="int8", edge_feature_scale=scale)
+        options["edge_feature_scale"] = scale
     ds = load_dataset(data_cfg["dataset"], data_cfg.get("root", "."), load_features=cls.uses_raw_features, **options)
+    scale = ds.edge_feature_scale
+    if ds.edge_feat is not None:
+        encoding = f"INT8, scale={scale:.9g}" if scale is not None else "FP32"
+        print(f"Edge feature storage: {encoding}")
     width = ds.edge_feat_dim if columns is None else max(PAD_FEAT_DIM, ds.edge_feat_dim)
     if scale is not None and data_cfg["dataset"].startswith("tgbl-"):
         width = max(PAD_FEAT_DIM, ds.edge_feat_dim)
@@ -202,9 +210,9 @@ def train_from_config(cfg: dict) -> dict[str, float]:
     if name in ("dygformer", "tgn"):
         model_cfg.setdefault("num_nodes", ds.num_nodes)
     if name == "dygformer":
-        model_cfg.setdefault("node_feat", ds.node_feat)
+        model_cfg.setdefault("node_feat", ds.decoded_node_features())
     if "node_raw_features" in inspect.signature(cls).parameters:
-        model_cfg.setdefault("node_raw_features", ds.node_feat)
+        model_cfg.setdefault("node_raw_features", ds.decoded_node_features())
     if using_cuda and name == "dygmamba":
         model_cfg.setdefault("batch_endpoints", True)
     model = cls(**model_cfg)

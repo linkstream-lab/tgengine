@@ -128,7 +128,7 @@ def main():
     model = DyGFormerMamba(
         d_model=172, d_edge=ds.edge_feat_dim, d_time=100, d_channel=50,
         K=args.K, patch_size=1, n_layers=args.n_layers, n_heads=2,
-        node_feat=ds.node_feat, num_nodes=ds.num_nodes,
+        node_feat=ds.decoded_node_features(), num_nodes=ds.num_nodes,
     ).to(args.device)
     print(f"params={sum(p.numel() for p in model.parameters()):,}  "
           f"backbone=Mamba×{args.n_layers}  K={args.K}")
