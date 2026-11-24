@@ -6,7 +6,7 @@ from math import ceil
 import torch
 from torch.optim import optimizer as optimizer_module
 
-from tgengine.core.batch import RawBatch
+from tgengine.core.batch import NeighborData, RawBatch
 
 
 @dataclass
@@ -83,6 +83,89 @@ def _has_execution_hooks(engine):
         )
         for name in names
     )
+
+
+def _prepared_tensors(batch, prefix=()):
+    for name, value in vars(batch).items():
+        path = (*prefix, name)
+        if isinstance(value, NeighborData):
+            yield from _prepared_tensors(value, path)
+        elif value is not None:
+            yield path, value
+
+
+def _clone_prepared(batch):
+    return replace(batch, **{
+        name: _clone_prepared(value) if isinstance(value, NeighborData) else value.clone()
+        for name, value in vars(batch).items() if value is not None
+    })
+
+
+class PreparedBatchReplay:
+    """Replay one fixed prepared-batch signature, with online sampling outside capture."""
+
+    def __init__(self, engine):
+        self.engine = engine
+        self.enabled = not _has_execution_hooks(engine)
+        self.parameters = tuple(engine.model.parameters())
+        self.stream = torch.cuda.Stream(device=engine.graph.device) if self.enabled else None
+        self.signature = None
+        self.inputs = None
+        self.graph = None
+        self.loss = None
+        self.gradients = ()
+        self.gradients_bound = False
+
+    def step(self, index, prepared):
+        optimize = self.engine._optimize_batch
+        if not self.enabled or prepared.batch_size != self.engine.config.batch_size:
+            self.gradients_bound = False
+            return optimize(index, prepared)
+
+        tensors = dict(_prepared_tensors(prepared))
+        if any(tensor.device != self.stream.device or tensor.requires_grad for tensor in tensors.values()):
+            self.gradients_bound = False
+            return optimize(index, prepared)
+        signature = {
+            name: (tensor.shape, tensor.dtype, tensor.stride()) for name, tensor in tensors.items()
+        }
+        if self.signature is None:
+            self.signature = signature
+            main = torch.cuda.current_stream(self.stream.device)
+            self.stream.wait_stream(main)
+            try:
+                with torch.cuda.stream(self.stream):
+                    loss = optimize(index, prepared)
+            finally:
+                main.wait_stream(self.stream)
+            loss.record_stream(main)
+            return loss
+        if signature != self.signature:
+            self.gradients_bound = False
+            return optimize(index, prepared)
+
+        if self.graph is None:
+            try:
+                static = _clone_prepared(prepared)
+            except torch.cuda.OutOfMemoryError:
+                self.enabled = False
+            if not self.enabled:
+                return optimize(index, prepared)
+            self.inputs = dict(_prepared_tensors(static))
+            self.graph = torch.cuda.CUDAGraph()
+            with torch.cuda.graph(self.graph, stream=self.stream):
+                self.loss = optimize(index, static).detach()
+            self.gradients = tuple(param.grad for param in self.parameters)
+        else:
+            for name, tensor in tensors.items():
+                self.inputs[name].copy_(tensor)
+            if not self.gradients_bound:
+                # The captured optimizer reads the buffers allocated by captured backward.
+                for param, gradient in zip(self.parameters, self.gradients, strict=True):
+                    param.grad = gradient
+        self.graph.replay()
+        self.gradients_bound = True
+        return self.loss
 
 
 def train_epoch_replay(engine, batches: list[RawBatch]) -> float:

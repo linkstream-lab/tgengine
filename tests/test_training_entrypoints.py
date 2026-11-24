@@ -135,6 +135,41 @@ def test_invalid_edge_feature_device():
         train_from_config(cfg)
 
 
+@pytest.mark.parametrize("budget", [True, -1, float("nan"), "256"])
+def test_invalid_host_cache_size(budget):
+    cfg = {"model": {"name": "graphmixer"},
+           "data": {"dataset": "custom", "host_feature_cache_mib": budget}}
+    with pytest.raises(ValueError, match="data.host_feature_cache_mib"):
+        train_from_config(cfg)
+
+
+def test_host_cache_rejects_dense_transfer():
+    cfg = {"model": {"name": "graphmixer"}, "data": {
+        "dataset": "custom", "host_feature_transfer": "dense", "host_feature_cache_mib": 1,
+    }}
+    with pytest.raises(ValueError, match="requires unique"):
+        train_from_config(cfg)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+@pytest.mark.parametrize("reserve, expect_cache", [(0, True), (1024, False)])
+def test_host_yaml_respects_feature_and_capture_memory(dataset, monkeypatch, reserve, expect_cache):
+    cfg = {"model": {"name": "graphmixer", "K": 2, "d_model": 8}, "data": {
+        "dataset": "custom", "edge_feature_device": "cpu", "edge_feature_dtype": "float32",
+        "host_feature_cache_mib": 1, "training_reserve_gib": reserve,
+    }, "training": {"device": "cuda", "batch_size": 2}}
+
+    def check(engine):
+        assert engine.graph.host_feature_transfer == "unique"
+        assert (engine.graph.host_feature_cache_bytes > 0) == expect_cache
+        if not expect_cache:
+            assert not engine._prepared_replay_batches
+        return {}
+
+    monkeypatch.setattr(Engine, "train", check)
+    train_from_config(cfg)
+
+
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
 @pytest.mark.parametrize("reserve, expected_device", [(0, "cuda"), (1024, "cpu")])
 def test_encoded_yaml_auto_placement(tmp_path, monkeypatch, reserve, expected_device):

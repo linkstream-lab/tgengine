@@ -40,6 +40,37 @@
 
 复现无 profiler 对照用 `scripts/run_mamba.sh -m benchmarks.speed.bench_prefetch_schedule "$WORK"`。采集时间线时以 Nsight Systems 启动同一命令并追加 `--trace`，使用 `--trace=cuda,nvtx --sample=none --cpuctxsw=none --capture-range=cudaProfilerApi --capture-range-end=repeat:6 --export=sqlite`。运行 `python3 benchmarks/speed/analyze_prefetch_trace.py trace.*.sqlite` 可重算时间占比。准备目录沿用下方全图主存实验。
 
+## 主存边特征训练的 CUDA Graph 重放与部分显存缓存（2026-11-24）
+
+scnu RTX 4080 16 GB，完整 tgbl-comment，44,314,507 条事件。时间索引在 GPU，128 维边特征由真实时间和评论字数构造，以 INT8 存在主存，scale 为 1/127。DyGMamba 使用原生 CUDA scan、两层、宽度 64、端点合批。GraphMixer 宽度 64，关闭 dropout。所有对照均用 FP32 训练、Adam、每批 200 个正事件和等量负例，seed 42。同一训练中点重新初始化模型，预热 48 次真实更新，保留捕获的图，再计时 64 次更新，三轮轮换顺序。每个计时窗口都有 64 次 Adam 更新，吞吐数据均来自无 profiler 的运行。[各轮时间、显存、损失、AP 与流量](../benchmarks/results/tgbl-comment-host-execution-4080.json)
+
+| 最终版本，自动预取 | eager ms/步 | 重放 ms/步 | 重放相对 eager 的配对吞吐比 | 重放 + 1 GiB 缓存 ms/步 | 无缓存重放峰值，已分配 / 已预留 GiB | 无缓存重放验证 AP |
+|---|---:|---:|---:|---:|---:|---:|
+| DyGMamba K=128 | 12.61 | 9.35 | 1.349× | 9.33 | 2.72 / 3.92 | 0.946528 |
+| DyGMamba K=256 | **18.07** | 18.25 | 0.988× | 19.32 | 3.60 / 6.31 | 0.947320 |
+| GraphMixer K=128 | 21.45 | 15.17 | 1.414× | 15.16 | 3.26 / 4.68 | 0.965725 |
+
+时间取各模式中位数，吞吐比取同轮配对比的中位数。显存取热身和计时的最高值。AP 在前八个验证批次、固定负样本种子上计算。最终 eager 和重放都在 GPU 累加损失。主存读数、邻居查询和负采样在线执行，静态输入上的前向、反向、梯度裁剪和 Adam 可以整体重放。对照包含自动预取的选择。独立对照预先准备所有输入后，单独重放模型和更新的收益只有 1.057×、0.991× 和 1.088×。另一轮使用旧 eager 的逐步损失同步，热身后重放相对旧 eager 的配对吞吐比分别为 1.438×、1.019× 和 1.344×。在 64 步窗口开头重新捕获时，这三个值降至 1.325×、0.951× 和 1.125×。
+
+**缓存何时能提速。** 1 GiB 时间窗口缓存只为未覆盖的去重事件行从主存取数，窗口滚动时补入新增的连续行。中点的首次 1 GiB 填充发生在热身内，接下来的 64 步没有换页。在 K=128/256 上，历史特征上传从 301.5/535.2 MB 降至 15.2/37.1 MB。跨页诊断中，256 MiB 窗口移动一个分块另需上传 64 MiB。下表只改变缓存开关，每行的模型和取数方式固定。
+
+| DyGMamba 负载 | K | 重放，无缓存 ms/步 | 重放，1 GiB 缓存 ms/步 | 加缓存的配对吞吐比 |
+|---|---:|---:|---:|---:|
+| 宽 16、单层，固定预取 | 128 | 2.90 | 2.25 | **1.290×**（三轮 1.224–1.348×） |
+| 宽 16、单层，固定预取 | 256 | 4.12 | 4.12 | 1.004× |
+| 宽 64、双层，固定同步 | 128 | 10.91 | 10.38 | 1.053× |
+| 宽 64、双层，固定同步 | 256 | 20.33 | 19.43 | 1.052× |
+
+在宽 64、双层、自动预取的真实训练步中，缓存校准对 K=128 测得 9.51 → 9.43 ms/步，K=256 为 18.36 → 18.29 ms/步，两个配置均释放了候选缓存。全量 CSV 和 NPY 经普通 YAML 入口，K=256 在中点完成 112 次 Adam 更新，选择无缓存，八批验证 AP 为 0.948508。缓存启用须在两组配对窗口中都胜出且平均耗时降低超过 5%。另用宽 16、单层、K=128 的模型检验全自动选择。双方都启用自动预取，三轮中调度器均选 1 GiB。96 步热身和校准后再计 96 步，与关闭缓存的配对吞吐比分别为 0.993×、1.282× 和 1.287×。首轮两组选择了不同的预取模式，六个窗口的八批验证 AP 均为 0.944139。
+
+单独的直接映射缓存原型在 256 MiB 时命中约七成，三种标准负载的配对吞吐却降为无缓存的 0.649×、0.776×、0.960×。仅将窗口外行号传回 CPU 的 GPU 筛选原型同样经过对照，逐轮记录见原始结果。
+
+K=256 的 Nsight Systems 时间线另取 16 个稳定步。无缓存重放提交 16 次 CUDA Graph，GPU kernel、拷贝、清零区间的并集占墙钟时间 96.95%，其中 kernel 活跃占 95.37%。1 GiB 缓存把实际 H2D 从 126.26 MB 降至 9.12 MB，H2D 活跃时间从 10.41 ms 降到 0.87 ms，设备活跃占比为 95.90%。无缓存重放中 selective scan 前向累计约 25 ms，反向约 74 ms，占了约三分之一的窗口时间。SM 硬件计数器未采集。下图截取三份原始时间线中各自的第 40–120 ms。
+
+![K=256 的 Nsight Systems 实测 kernel 与 H2D 时间线](../benchmarks/results/tgbl-comment-host-timeline-4080.png)
+
+复现时沿用下方全图主存实验的数据准备目录，运行 `scripts/run_mamba.sh -m benchmarks.speed.bench_host_execution "$WORK" --cache-mib 1024 --reps 3`。定向对照可追加 `--workload dygmamba-small-128 --preparation prefetch` 或 `--workload dygmamba-256 --preparation sync`。单独计流量用 `--phase diag`。复现时间线时用 Nsight Systems 启动同一命令，指定一个 K、`--phase trace --steady-batches 16 --reps 1`，设置 `--trace=cuda,nvtx --cuda-graph-trace=node --sample=none --cpuctxsw=none --capture-range=cudaProfilerApi --capture-range-end=repeat:3 --export=sqlite`。用户入口和显存预算见[训练配置](getting_started.md#large-histories-int8-edge-features-and-bf16)。
+
 ## 全图主存 INT8 去重传输（2026-11-24）
 
 scnu 物理 RTX 4080，全量 tgbl-comment 的 44,314,507 行 × 128 列 INT8 表。自动放置时把整张卡的容量声明为训练预留，让同一张可装入显存的表实际走主存路径，时间索引仍在 GPU。两层原生 CUDA DyGMamba，FP32，`d_model=64`，每批 200 个正事件和 200 个负目标，三个端点合批。每种设置用相同初始权重、seed 42 和训练中段的相同事件，热身 12 步后计时 96 步，交替四轮。每个计时窗口都完成了 96 次 Adam 更新。以下为无 profiler 的端到端耗时中位数。两个 K 的 PyTorch 已分配显存峰值分别为 2.58 和 3.32 GiB。[逐窗口耗时、损失、显存和载荷计数](../benchmarks/results/tgbl-comment-unique-host-4080.json)

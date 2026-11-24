@@ -1,9 +1,9 @@
-"""Online selection of synchronous or one-batch-ahead preparation."""
+"""Compare two execution modes on consecutive windows of real training batches."""
 
 import math
 
 
-class PrefetchSchedule:
+class BinarySchedule:
     """Receive wall-clock timings for windows of full training batches."""
 
     _WARMUP_BATCHES = 4
@@ -16,7 +16,7 @@ class PrefetchSchedule:
 
     def __init__(self):
         self.selected = False
-        self.prefetch = False
+        self.candidate = False
         self.remaining = self._WARMUP_BATCHES
         self._phase = "warmup"
         self._elapsed = 0.0
@@ -28,8 +28,8 @@ class PrefetchSchedule:
         self.decision_count = 0
         self._switch_count = 0
         self._sampled_batches = 0
-        self._sync_rate = None
-        self._prefetch_rate = None
+        self.baseline_rate = None
+        self.candidate_rate = None
 
     @property
     def measuring(self) -> bool:
@@ -54,10 +54,10 @@ class PrefetchSchedule:
             return
 
         if self._phase == "warmup":
-            if self.prefetch:
+            if self.candidate:
                 self._start_probe()
             else:
-                self.prefetch = True
+                self.candidate = True
                 self.remaining = self._WARMUP_BATCHES
         elif self._phase == "probe":
             self._finish_probe_window()
@@ -67,7 +67,7 @@ class PrefetchSchedule:
 
     def _start_probe(self) -> None:
         self._phase = "probe"
-        self.prefetch = self.selected
+        self.candidate = self.selected
         self._probe_times.clear()
         self.remaining = self._PROBE_BATCHES
 
@@ -75,7 +75,7 @@ class PrefetchSchedule:
         self._probe_times.append(self._elapsed / self._PROBE_BATCHES)
         windows = len(self._probe_times)
         if windows < 4:
-            self.prefetch = not self.selected if windows < 3 else self.selected
+            self.candidate = not self.selected if windows < 3 else self.selected
             self.remaining = self._PROBE_BATCHES
             return
 
@@ -83,9 +83,9 @@ class PrefetchSchedule:
         incumbent = (first + fourth) / 2
         candidate = (second + third) / 2
         if self.selected:
-            self._sync_rate, self._prefetch_rate = candidate, incumbent
+            self.baseline_rate, self.candidate_rate = candidate, incumbent
         else:
-            self._sync_rate, self._prefetch_rate = incumbent, candidate
+            self.baseline_rate, self.candidate_rate = incumbent, candidate
         if (
             candidate < incumbent * self._SWITCH_RATIO
             and second < first
@@ -98,7 +98,7 @@ class PrefetchSchedule:
             self._hold_limit = min(self._hold_limit * 2, self._MAX_HOLD)
         self.decision_count += 1
         self._phase = "hold"
-        self.prefetch = self.selected
+        self.candidate = self.selected
         self._hold_remaining = self._hold_limit
         self._hold_reference = None
         self._slow_windows = 0
@@ -118,12 +118,18 @@ class PrefetchSchedule:
         else:
             self.remaining = self._HOLD_WINDOW
 
+
+class PrefetchSchedule(BinarySchedule):
+    @property
+    def prefetch(self):
+        return self.candidate
+
     def summary(self) -> dict[str, bool | int | float | None]:
         return {
             "selected_prefetch": self.selected,
             "decision_count": self.decision_count,
             "switch_count": self._switch_count,
             "sampled_batches": self._sampled_batches,
-            "sync_seconds_per_batch": self._sync_rate,
-            "prefetch_seconds_per_batch": self._prefetch_rate,
+            "sync_seconds_per_batch": self.baseline_rate,
+            "prefetch_seconds_per_batch": self.candidate_rate,
         }

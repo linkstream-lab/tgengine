@@ -4,6 +4,41 @@ import inspect
 
 import torch
 
+from .prefetch_schedule import BinarySchedule
+
+
+class HostCacheTrial:
+    def __init__(self, budget, reserve):
+        self.budget = budget
+        self.reserve = reserve
+        self.decisions = []
+        self.region = None
+        self.schedule = None
+
+    def begin(self, graph, region):
+        if region != self.region:
+            if not graph.host_feature_cache_bytes:
+                graph.configure_host_feature_cache(self.budget, training_reserve_bytes=self.reserve)
+            self.region = region
+            self.schedule = BinarySchedule() if graph.host_feature_cache_bytes else None
+        if self.schedule is not None:
+            graph._host_cache_enabled = self.schedule.candidate
+        return self.schedule
+
+    def finish(self, graph):
+        trial = self.schedule
+        if not trial.selected:
+            graph.configure_host_feature_cache(0)
+        graph._host_cache_enabled = trial.selected
+        decision = {
+            "region": self.region, "cache_mib": graph.host_feature_cache_bytes / 2**20,
+            "uncached_seconds_per_batch": trial.baseline_rate,
+            "cached_seconds_per_batch": trial.candidate_rate,
+        }
+        self.decisions.append(decision)
+        self.schedule = None
+        return decision
+
 
 def training_reserve(model, model_cfg, config, width, override):
     if override is not None:
@@ -36,6 +71,16 @@ def training_reserve(model, model_cfg, config, width, override):
     )
 
 
+def _query_batch(graph, batches, spec, pool, rng, idx):
+    src, dst, times, _ = graph.table
+    start = batches.start + batches.indices[idx] * batches.size
+    stop = min(start + batches.size, batches.end)
+    endpoints = {"src": src[start:stop], "dst": dst[start:stop]}
+    if "neg" in spec.for_nodes:
+        endpoints["neg"] = pool[torch.randint(len(pool), (stop - start,), generator=rng, device=graph.device)]
+    return torch.cat([endpoints[name] for name in spec.for_nodes]), times[start:stop].repeat(len(spec.for_nodes))
+
+
 def auto_host_transfer(graph, batches, spec, pool):
     from tgengine.core import kernels
 
@@ -51,29 +96,13 @@ def auto_host_transfer(graph, batches, spec, pool):
         return "dense"
     if len(spec.for_nodes) * batches.size * spec.k * row_bytes < 2**20:
         return "dense"
-    src, dst, times, _ = graph.table
     rng = torch.Generator(device=graph.device).manual_seed(0)
     slots = distinct = 0
     probes = sorted({len(batches) * i // 10 for i in (1, 5, 9)})
     for idx in probes:
-        start = batches.start + idx * batches.size
-        stop = min(start + batches.size, batches.end)
-        endpoints = {"src": src[start:stop], "dst": dst[start:stop]}
-        if "neg" in spec.for_nodes:
-            endpoints["neg"] = pool[
-                torch.randint(
-                    len(pool), (stop - start,), generator=rng, device=graph.device
-                )
-            ]
-        queries = torch.cat([endpoints[name] for name in spec.for_nodes])
+        queries, times = _query_batch(graph, batches, spec, pool, rng, idx)
         rows, _, mask = kernels.indexed_recent(
-            graph._offsets,
-            graph.rows,
-            times,
-            graph.counts,
-            queries,
-            times[start:stop].repeat(len(spec.for_nodes)),
-            spec.k,
+            graph._offsets, graph.rows, graph.table[2], graph.counts, queries, times, spec.k,
         )
         slots += rows.numel()
         distinct += rows[mask].unique().numel()
@@ -81,3 +110,16 @@ def auto_host_transfer(graph, batches, spec, pool):
     if saved >= 0.25 * slots and saved * row_bytes >= len(probes) * 2**20:
         return "unique"
     return "dense"
+
+
+def configure_feature_cache(graph, batches, spec, pool, requested_mib, reserve):
+    if requested_mib != "auto":
+        graph.configure_host_feature_cache(int(requested_mib * 2**20), training_reserve_bytes=reserve)
+        return
+    if (graph.host_feature_transfer != "unique" or not spec.include_edge_feat or spec.k2
+            or pool is None or len(batches) < 96 or graph.table[3].requires_grad):
+        return
+    free, _ = torch.cuda.mem_get_info(graph.device)
+    budget = min(1024 * 2**20, graph.table[3].nbytes // 4, free - reserve)
+    if budget >= 2**20:
+        return HostCacheTrial(int(budget), reserve)

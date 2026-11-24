@@ -1,4 +1,25 @@
 from tgengine.engine.prefetch_schedule import PrefetchSchedule
+from tgengine.engine.feature_placement import HostCacheTrial
+
+
+def test_host_cache_trial_releases_unprofitable_cache_and_rechecks_new_region():
+    class Graph:
+        host_feature_cache_bytes = 0
+
+        def configure_host_feature_cache(self, budget, *, training_reserve_bytes=0):
+            self.host_feature_cache_bytes = budget
+
+    graph = Graph()
+    policy = HostCacheTrial(8 * 2**20, 0)
+    for region, cached_rate, selected in [(0, 1.01, False), (1, 0.8, True)]:
+        while (schedule := policy.begin(graph, region)) is not None:
+            assert graph._host_cache_enabled == schedule.candidate
+            _run_window(schedule, cached_rate if schedule.candidate else 1)
+            if schedule.decision_count:
+                policy.finish(graph)
+        assert graph._host_cache_enabled is selected
+        assert graph.host_feature_cache_bytes == (policy.budget if selected else 0)
+    assert [entry["cache_mib"] for entry in policy.decisions] == [0, 8]
 
 
 def _run_window(schedule, seconds_per_batch):

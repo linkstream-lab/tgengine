@@ -176,15 +176,24 @@ class Engine:
             and isinstance(train_batches, EventBatches) and not config.distributed
         )
         self.prefetch_schedule = PrefetchSchedule() if adaptive_host else None
+        self.host_cache_trial = None
         use_prefetch = adaptive_host or config.async_pipeline is True
-        self._replay_batches = (
-            config.replay_batches and model.supports_batch_replay and graph.supports_topology_replay
+        can_replay = (
+            config.replay_batches and model.supports_batch_replay
             and model.gather_spec.neighbors.k2 == 0
-            and not (tasks or config.use_amp or use_prefetch or config.distributed
+            and not (tasks or config.use_amp or config.distributed
                      or config.compile_model or config.warmup_steps)
         )
+        self._prepared_replay_batches = (
+            can_replay and torch.device(config.device).type == "cuda" and graph.device.type == "cuda"
+            and isinstance(graph, IndexedHistory) and graph.uses_host_edge_features and graph._frozen
+        )
+        self._replay_batches = self._prepared_replay_batches or (
+            can_replay and graph.supports_topology_replay and not use_prefetch
+        )
         self._skip_empty_histories = False
-        if config.skip_empty_histories and self._replay_batches and model.supports_empty_history_compaction:
+        if (config.skip_empty_histories and self._replay_batches and not self._prepared_replay_batches
+                and model.supports_empty_history_compaction):
             self._skip_empty_histories = (
                 torch.device(config.device).type == "cuda" and graph.device.type == "cuda"
                 and type(graph) is IndexedHistory and graph.counts is not None and graph._frozen
@@ -616,6 +625,8 @@ class Engine:
 
         if self.prefetch_schedule is not None:
             result["stats"]["prefetch_schedule"] = self.prefetch_schedule.summary()
+        if self.host_cache_trial is not None:
+            result["stats"]["host_cache_decisions"] = self.host_cache_trial.decisions
 
         if self._rank == 0 and self.config.result_dir:
             os.makedirs(self.config.result_dir, exist_ok=True)
@@ -641,7 +652,7 @@ class Engine:
             and isinstance(self.graph, IndexedHistory)
             and self.graph.uses_host_edge_features
         )
-        if host_prefetch:
+        if host_prefetch or self._prepared_replay_batches:
             total_loss = self._train_epoch_sync(self.async_pipeline)
         elif self.async_pipeline is not None:
             try:
@@ -688,17 +699,35 @@ class Engine:
         return loss
 
     def _preparation_windows(self, batches, prefetch):
-        schedule = self.prefetch_schedule
-        if schedule is None or not isinstance(batches, EventBatches):
+        prefetch_schedule = self.prefetch_schedule
+        cache = self.host_cache_trial
+        if (prefetch_schedule is None and cache is None) or not isinstance(batches, EventBatches):
             yield 0, len(batches), prefetch
             return
 
         stream = torch.cuda.current_stream(self.graph.device)
+        regions = min(3, max(1, len(batches) // 512))
+        region_size = (len(batches) + regions - 1) // regions
+        if cache is not None:
+            cache.region = None
         start = 0
         while start < len(batches):
-            pipe = prefetch if schedule.prefetch else None
+            pipe = prefetch if prefetch_schedule is None or prefetch_schedule.prefetch else None
+            schedule = prefetch_schedule
+            limit = len(batches)
+            cache_schedule = None
+            if cache is not None and (prefetch_schedule is None or prefetch_schedule.decision_count):
+                region = start // region_size
+                limit = min(limit, (region + 1) * region_size)
+                cache_schedule = cache.begin(self.graph, region)
+                if cache_schedule is not None:
+                    schedule = cache_schedule
+            if schedule is None:
+                yield start, limit, pipe
+                start = limit
+                continue
             stop = start
-            limit = min(len(batches), start + schedule.remaining)
+            limit = min(limit, start + schedule.remaining)
             while stop < limit and batches.batch_length(stop) == batches.size:
                 stop += 1
             if start == stop:
@@ -715,7 +744,12 @@ class Engine:
                 elapsed = time_module.perf_counter() - before
             previous_decisions = schedule.decision_count
             schedule.observe(elapsed if measured else None, stop - start)
-            if schedule.decision_count != previous_decisions and self._rank == 0:
+            if schedule.decision_count != previous_decisions and cache_schedule is not None:
+                decision = cache.finish(self.graph)
+                tqdm.write(f"Host cache selected {decision['cache_mib']:.1f} MiB "
+                           f"(uncached {1000 * schedule.baseline_rate:.2f}, "
+                           f"cached {1000 * schedule.candidate_rate:.2f} ms/batch)")
+            elif schedule.decision_count != previous_decisions and self._rank == 0:
                 stats = schedule.summary()
                 mode = "prefetch" if schedule.selected else "synchronous"
                 tqdm.write(f"Host batch preparation selected {mode} "
@@ -724,7 +758,14 @@ class Engine:
             start = stop
 
     def _train_epoch_sync(self, prefetch: Optional[AsyncDataPipeline] = None) -> float:
-        total_loss = 0.0
+        device_loss = isinstance(self.graph, IndexedHistory) and self.graph.uses_host_edge_features
+        total_loss = torch.zeros((), dtype=torch.float64, device=self.graph.device) if device_loss else 0.0
+        replay = None
+        if self._prepared_replay_batches:
+            from .replay import PreparedBatchReplay
+            replay = PreparedBatchReplay(self)
+            if not replay.enabled:
+                replay = None
         batches = self._sharded_batches()
         wait_for_main = not (type(self.neg_strategy) is RandomNegative and isinstance(batches, EventBatches))
         try:
@@ -741,8 +782,10 @@ class Engine:
                             prepared = self.pipeline.prepare(raw)
                         else:
                             raw, prepared = pipe.get()
-                        loss = self._optimize_batch(i, prepared)
-                        if pipe is None:
+                        loss = replay.step(i, prepared) if replay is not None else self._optimize_batch(i, prepared)
+                        if device_loss:
+                            total_loss.add_(loss.detach())
+                        else:
                             total_loss += loss.item()
                         self._raw_model.evolve(raw.src, raw.dst, raw.time, raw.edge_feat)
                         if hasattr(self.neg_strategy, "update"):
@@ -751,12 +794,11 @@ class Engine:
                             # Sample only after this step's RNG and state updates have been submitted.
                             if i + 1 < stop:
                                 pipe.start_batch_prefetch(batches, i + 1, wait_for_main=wait_for_main)
-                            total_loss += loss.item()
                         progress.update()
         finally:
             if prefetch is not None:
                 prefetch.finish_prefetch()
-        return total_loss
+        return total_loss.item() if device_loss else total_loss
 
     def _train_epoch_async(self) -> float:
         pipe = self.async_pipeline

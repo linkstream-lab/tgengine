@@ -107,7 +107,7 @@ def train_from_config(cfg: dict) -> dict[str, float]:
     from tgengine.core.edge_encoding import validate_edge_feature_encoding
     from tgengine.core.temporal_graph import TemporalGraph
     from tgengine.engine import Engine, TrainConfig
-    from tgengine.engine.feature_placement import auto_host_transfer, training_reserve
+    from tgengine.engine.feature_placement import auto_host_transfer, configure_feature_cache, training_reserve
 
     _check_keys("config", cfg, {"data", "model", "training", "negative_sampling", "eval"})
     for section, options in cfg.items():
@@ -116,7 +116,7 @@ def train_from_config(cfg: dict) -> dict[str, float]:
     data_cfg = cfg.get("data", {})
     _check_keys("data", data_cfg, {"root", "dataset", "edge_columns", "compact_edge_features",
                                     "edge_feature_device", "node_feature_dtype", "edge_feature_dtype", "edge_feature_scale",
-                                    "training_reserve_gib", "host_feature_transfer"})
+                                    "training_reserve_gib", "host_feature_transfer", "host_feature_cache_mib"})
     if not data_cfg.get("dataset"):
         raise ValueError("Missing data.dataset")
 
@@ -136,6 +136,12 @@ def train_from_config(cfg: dict) -> dict[str, float]:
     transfer = data_cfg.get("host_feature_transfer", "auto")
     if transfer not in ("auto", "dense", "unique"):
         raise ValueError("data.host_feature_transfer must be 'auto', 'dense' or 'unique'")
+    cache_mib = data_cfg.get("host_feature_cache_mib", "auto")
+    if cache_mib != "auto" and (type(cache_mib) not in (int, float)
+                                or not math.isfinite(cache_mib) or cache_mib < 0):
+        raise ValueError("data.host_feature_cache_mib must be auto or a nonnegative size in MiB")
+    if transfer == "dense" and cache_mib != "auto" and cache_mib > 0:
+        raise ValueError("A positive host feature cache requires unique or auto host feature transfer")
     reserve = data_cfg.get("training_reserve_gib")
     if reserve is not None and (type(reserve) not in (int, float) or not math.isfinite(reserve) or reserve < 0):
         raise ValueError("data.training_reserve_gib must be a finite nonnegative number")
@@ -222,6 +228,7 @@ def train_from_config(cfg: dict) -> dict[str, float]:
     k = model.gather_spec.neighbors.k
     print(f"Model: {name}, K={k}, parameters={sum(p.numel() for p in model.parameters()):,}")
     eval_graph = None
+    cache_trial = None
     indexable = (ds.edge_feat is not None and ds.num_edges > 0
                  and ds.node_labels is None and ds.edge_labels is None)
     indexed = (columns is not None or feature_device != "auto" or
@@ -238,7 +245,8 @@ def train_from_config(cfg: dict) -> dict[str, float]:
         from tgengine.core.indexed_history import IndexedHistory
         graph_width = ds.edge_feat_dim if compact else width
         model.to(device)
-        reserve_bytes = training_reserve(model, model_cfg, config, graph_width, reserve) if feature_device == "auto" else 0
+        needs_reserve = using_cuda and feature_device != "device"
+        reserve_bytes = training_reserve(model, model_cfg, config, graph_width, reserve) if needs_reserve else 0
         host_transfer = "dense" if transfer == "auto" else transfer
         graph, eval_graph, batches = IndexedHistory.from_dataset(
             ds, batch_size, graph_width, device, edge_feature_device=feature_device,
@@ -247,18 +255,31 @@ def train_from_config(cfg: dict) -> dict[str, float]:
         )
         if using_cuda:
             on_host = graph.uses_host_edge_features
+            pool = neg_strategy.valid_dst_nodes if neg_name == "random" else None
             if on_host and transfer == "auto":
-                pool = neg_strategy.valid_dst_nodes if neg_name == "random" else None
-                host_transfer = auto_host_transfer(graph, batches[0], model.gather_spec.neighbors, pool)
+                host_transfer = ("unique" if cache_mib != "auto" and cache_mib > 0
+                                 else auto_host_transfer(graph, batches[0], model.gather_spec.neighbors, pool))
                 graph.host_feature_transfer = eval_graph.host_feature_transfer = host_transfer
+            if on_host and host_transfer == "unique" and (not config.distributed or cache_mib != "auto"):
+                cache_trial = configure_feature_cache(
+                    graph, batches[0], model.gather_spec.neighbors, pool, cache_mib, reserve_bytes
+                )
             if "replay_batches" not in train_cfg:
-                config.replay_batches = not on_host and model.supports_batch_replay and neg_name == "random"
+                config.replay_batches = model.supports_batch_replay and neg_name == "random"
+                if config.replay_batches and on_host:
+                    free, _ = torch.cuda.mem_get_info(graph.device)
+                    # Capture retains static inputs and its own backward workspace.
+                    estimated = training_reserve(model, model_cfg, config, graph_width, None)
+                    config.replay_batches = free >= max(reserve_bytes, 2 * estimated)
             if "skip_empty_histories" not in train_cfg:
                 config.skip_empty_histories = config.replay_batches and model.supports_empty_history_compaction
             print(f"Edge table: {graph.table[3].dtype} on {graph.table[3].device}, "
                   f"{graph.table[3].nbytes / 2**30:.3f} GiB; training reserve {reserve_bytes / 2**30:.2f} GiB")
             if on_host:
-                print(f"Host feature transfer: {host_transfer}; prefetch={config.async_pipeline}")
+                print(f"Host feature transfer: {host_transfer}, cache={graph.host_feature_cache_bytes / 2**20:.1f} MiB, "
+                      f"prefetch={config.async_pipeline}")
+                if cache_trial is not None:
+                    print(f"Host cache trial budget: {cache_trial.budget / 2**20:.1f} MiB")
     eval_protocol = _build_eval_protocol(eval_cfg, dataset_info, device)
 
     engine = Engine(
@@ -274,7 +295,9 @@ def train_from_config(cfg: dict) -> dict[str, float]:
         preloaded_eval_graph=eval_graph,
     )
     if indexed and using_cuda:
-        print(f"Batch replay={engine._replay_batches}, skip empty histories={engine._skip_empty_histories}")
+        engine.host_cache_trial = cache_trial
+        print(f"Batch replay={engine._replay_batches}, prepared replay={engine._prepared_replay_batches}, "
+              f"skip empty histories={engine._skip_empty_histories}")
     del train_dst, ds
     engine.logger.dataset_name = data_cfg['dataset']
 

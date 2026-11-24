@@ -10,6 +10,7 @@ from torch.nn.functional import pad
 from . import kernels
 from .batch import NeighborData, RawBatch
 from .edge_encoding import decode_features, validate_edge_feature_encoding
+from .host_feature_cache import HostFeatureCache
 from .temporal_graph import TemporalGraph
 
 
@@ -90,11 +91,16 @@ def _transfer_feature_rows(features, rows, device):
     return packed.to(device, non_blocking=True)
 
 
-def _unique_host_features(features, event_rows, mask, width, scale):
+def _unique_host_features(features, event_rows, mask, width, scale, cache):
     rows, inverse = torch.unique(event_rows, sorted=True, return_inverse=True)
     host_rows = rows.cpu()
     padding = host_rows.numel() > 0 and host_rows[0].item() == -1
     host_rows = host_rows[int(padding):]
+    if cache is not None and cache.nbytes:
+        cached = cache.lookup(features, host_rows, inverse, width, padding, scale,
+                              _transfer_feature_rows, device_rows=rows[int(padding):])
+        if cached is not None:
+            return cached
     unpack_int8 = kernels.unpack_int8_host_features if scale is not None and kernels.HAS_TRITON else None
     if unpack_int8 is not None:
         if not host_rows.numel():
@@ -149,7 +155,8 @@ def _event_table(ds, scale):
 class IndexedHistory(TemporalGraph):
     @classmethod
     def from_dataset(cls, ds, batch_size, width, device, *, edge_feature_device="device",
-                     edge_feature_scale=None, training_reserve_bytes=0, host_feature_transfer="dense"):
+                     edge_feature_scale=None, training_reserve_bytes=0, host_feature_transfer="dense",
+                     host_feature_cache_bytes=0):
         if ds.node_labels is not None or ds.edge_labels is not None:
             raise ValueError("Indexed history requires contiguous unlabeled event splits")
         if ds.edge_feat is None or width < ds.edge_feat_dim:
@@ -228,6 +235,9 @@ class IndexedHistory(TemporalGraph):
         graph.host_feature_transfer = host_feature_transfer
         graph.table = (*topology, _place_features(table[3], topology[0].device,
                                                 edge_feature_device, training_reserve_bytes))
+        graph._host_cache_enabled = True
+        graph._host_feature_cache = HostFeatureCache()
+        graph.configure_host_feature_cache(host_feature_cache_bytes, training_reserve_bytes=training_reserve_bytes)
         graph._num_edges = num_events
         graph._frozen = True
         graph.counts = None
@@ -246,6 +256,30 @@ class IndexedHistory(TemporalGraph):
     @property
     def uses_host_edge_features(self):
         return self.device.type == "cuda" and self.table[3].device.type == "cpu"
+
+    def configure_host_feature_cache(self, budget_bytes, *, training_reserve_bytes=0):
+        """Set the shared device byte budget for the train and evaluation views."""
+        for name, value in (("host_feature_cache_bytes", budget_bytes),
+                            ("training_reserve_bytes", training_reserve_bytes)):
+            if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+                raise ValueError(f"{name} must be a nonnegative integer")
+        budget = budget_bytes if self.host_feature_transfer == "unique" else 0
+        self._host_cache_enabled = True
+        self._host_feature_cache.configure(self.table[3], self.table[0].device, budget,
+                                           training_reserve_bytes)
+
+    @property
+    def host_feature_cache_bytes(self):
+        return self._host_feature_cache.nbytes
+
+    @property
+    def host_feature_cache_stats(self):
+        """Cumulative cache hits and misses for distinct requested event rows."""
+        return self._host_feature_cache.stats
+
+    @property
+    def host_feature_cache_refill_bytes(self):
+        return self._host_feature_cache.refill_bytes
 
     @property
     def supports_topology_replay(self):
@@ -303,7 +337,8 @@ class IndexedHistory(TemporalGraph):
         if host_features:
             if self.host_feature_transfer == "unique":
                 values = _unique_host_features(features, event_rows, mask, self.edge_feat_dim,
-                                               self.edge_feature_scale)
+                                               self.edge_feature_scale,
+                                               self._host_feature_cache if self._host_cache_enabled else None)
                 return NeighborData(neighbors, ts, values, mask)
             packed = _transfer_feature_rows(features, safe.reshape(-1).cpu(), nodes.device)
             values = packed.reshape(*mask.shape, features.shape[1])
