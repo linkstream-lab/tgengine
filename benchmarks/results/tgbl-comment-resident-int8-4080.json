@@ -1,6 +1,6 @@
 {
   "training_code_commit": "13c9549ccac68a9b55d93e8c662a0babd6a92313",
-  "gpu": "scnu RTX 4080 16 GiB PCI 0000:3B:00.0",
+  "gpu": "RTX 4080 16 GiB",
   "dataset": "full tgbl-comment",
   "events": 44314507,
   "train_events": 31020155,

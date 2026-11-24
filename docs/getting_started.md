@@ -109,4 +109,4 @@ Feature storage and model precision are configured separately. With an explicit 
 
 With a host table, the run log includes the transfer mode, cache size, and prefetch setting. Use `data.host_feature_transfer` to choose `dense` or `unique` transfers and `data.host_feature_cache_mib=0` to disable the cache. The default `training.async_pipeline=auto` compares synchronous preparation and one-batch prefetch on eligible single-GPU runs. Set it to `true` or `false` to fix the mode. Use `training.replay_batches=false` to disable CUDA Graph replay when comparing compatible FP32 runs.
 
-[RTX 4080 measurements and reproduction commands](https://github.com/linkstream-lab/tgengine/blob/main/docs/performance_report.md)
+[RTX 4080 measurements and reproduction commands](performance.md)

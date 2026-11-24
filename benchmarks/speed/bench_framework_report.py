@@ -369,7 +369,7 @@ def print_report(ds_name, ds_info, tge_result, dyglib_result, K, patch_size, BS)
     dyg_total_ms = dyglib_result["prep_ms"] + dyglib_result["fwd_ms"] + dyglib_result["bwd_ms"]
 
     print("  Per-step breakdown (ms):")
-    print(f"  {'Component':<20} {'TGEngine':>10} {'DyGLib':>10} {'Speedup':>10}")
+    print(f"  {'Component':<20} {'TGEngine':>10} {'CPU sample':>10} {'Speedup':>10}")
     print(f"  {'-'*20} {'-'*10} {'-'*10} {'-'*10}")
     print(f"  {'Pipeline/Sampling':<20} {tge_result['prep_ms']:>10.2f} {dyglib_result['prep_ms']:>10.2f} {dyglib_result['prep_ms']/tge_result['prep_ms']:>9.2f}x")
     print(f"  {'Model Forward':<20} {tge_result['fwd_ms']:>10.2f} {dyglib_result['fwd_ms']:>10.2f} {dyglib_result['fwd_ms']/tge_result['fwd_ms']:>9.2f}x")
@@ -380,7 +380,7 @@ def print_report(ds_name, ds_info, tge_result, dyglib_result, K, patch_size, BS)
     # Epoch time
     print("  Epoch time:")
     print(f"    TGEngine:  {tge_result['epoch_s']:.1f}s")
-    print(f"    DyGLib:    {dyglib_result['epoch_s']:.1f}s")
+    print(f"    CPU sample: {dyglib_result['epoch_s']:.1f}s")
     print(f"    Speedup:   {dyglib_result['epoch_s']/tge_result['epoch_s']:.2f}x")
     print()
 
@@ -390,7 +390,7 @@ def print_report(ds_name, ds_info, tge_result, dyglib_result, K, patch_size, BS)
     print(f"    Forward:   {tge_result['fwd_ms']/tge_total_ms*100:>5.1f}%")
     print(f"    Backward:  {tge_result['bwd_ms']/tge_total_ms*100:>5.1f}%")
     print()
-    print("  DyGLib time distribution:")
+    print("  CPU-sampled reference time distribution:")
     print(f"    Pipeline:  {dyglib_result['prep_ms']/dyg_total_ms*100:>5.1f}%")
     print(f"    Forward:   {dyglib_result['fwd_ms']/dyg_total_ms*100:>5.1f}%")
     print(f"    Backward:  {dyglib_result['bwd_ms']/dyg_total_ms*100:>5.1f}%")
@@ -422,7 +422,7 @@ def main():
         print(f"\n  [TGEngine] Training...")
         tge = run_tgengine(src, dst, timestamps, feats, num_nodes, d_edge, train_end, K, patch_size, BS, device)
 
-        print(f"  [DyGLib]   Training...")
+        print(f"  [CPU-sampled reference] Training...")
         dyg = run_dyglib(src, dst, timestamps, feats, num_nodes, d_edge, train_end, K, patch_size, BS, device)
 
         print_report(ds_name, ds_info, tge, dyg, K, patch_size, BS)
@@ -432,9 +432,9 @@ def main():
     print()
     print()
     print("=" * 70)
-    print("  SUMMARY: TGEngine vs DyGLib — End-to-End Epoch Speedup")
+    print("  SUMMARY: GPU vs CPU sampling — DyGFormer training pass")
     print("=" * 70)
-    print(f"  {'Dataset':<12} {'K':>4} {'TGEngine':>10} {'DyGLib':>10} {'Speedup':>10} {'Pipeline':>10}")
+    print(f"  {'Dataset':<12} {'K':>4} {'TGEngine':>10} {'CPU sample':>10} {'Speedup':>10} {'Pipeline':>10}")
     print(f"  {'-'*12} {'-'*4} {'-'*10} {'-'*10} {'-'*10} {'-'*10}")
     for ds_name, K, tge, dyg in all_results:
         pipeline_speedup = dyg["prep_ms"] / tge["prep_ms"]
@@ -443,7 +443,7 @@ def main():
     print()
     print("  Notes:")
     print("  - TGEngine: GPU-resident T-CSR + searchsorted neighbor sampling")
-    print("  - DyGLib:   CPU Python-loop neighbor sampling + numpy→GPU transfer")
+    print("  - Local reference: CPU Python-loop neighbor sampling + numpy→GPU transfer")
     print("  - Same model (DyGFormer), same hyperparameters, same loss function")
     print("  - Pipeline speedup = neighbor sampling + data transfer speedup")
     print("  - Forward/Backward identical (same model on same GPU)")

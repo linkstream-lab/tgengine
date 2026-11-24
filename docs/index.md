@@ -10,6 +10,8 @@ TGEngine trains PyTorch models on timestamped graph interactions. Each training 
 | Load your own event stream, node IDs and feature columns | [Bring your own data](user_data.md) |
 | Implement a model with the same sampler and training loop | [Add a model](adding_models.md) |
 | Look up batch fields, sampling semantics and evaluation interfaces | [Python API](api_reference.md) |
-| Compare GPU timings and feature-placement strategies | [Performance measurements](https://github.com/linkstream-lab/tgengine/blob/main/docs/performance_report.md) |
+| Trace an event through sampling, feature lookup, scoring and state updates | [Architecture](architecture.md) |
+| Choose feature placement, prefetch and GPU operators | [GPU execution](gpu_execution.md) |
+| Compare training throughput, operator latency, memory and validation results | [Performance evidence and trial data](performance.md) |
 
 For a reproducible example or a question about a run, use the [issue tracker](https://github.com/linkstream-lab/tgengine/issues/new/choose) or [discussions](https://github.com/linkstream-lab/tgengine/discussions).

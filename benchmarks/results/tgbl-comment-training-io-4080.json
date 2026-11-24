@@ -1,6 +1,6 @@
 {
   "baseline": "149b429",
-  "gpu": "scnu RTX 4080",
+  "gpu": "RTX 4080",
   "dataset": "tgbl-comment",
   "events": 44314507,
   "seed": 42,

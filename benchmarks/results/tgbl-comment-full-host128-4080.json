@@ -1,6 +1,6 @@
 {
   "commit": "6881d88bb99ab5dcf2ebf72a9d98d310ab24ea77",
-  "gpu": "scnu RTX 4080 (3B:00.0)",
+  "gpu": "RTX 4080",
   "dataset": "tgbl-comment",
   "events": 44314507,
   "train_events": 31020155,

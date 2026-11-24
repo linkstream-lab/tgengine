@@ -16,7 +16,7 @@
 
 `benchmarks/ablation/bench_mamba_fwdbwd.py`，配置 d_model=256, K=32, B=200,
 n_layers=3（接近 DyGFormerMamba uci 实配），用 PyTorch profiler 测 per-op
-CUDA 时间 + 显存。scnu RTX 4080, glibc 2.39 fast-path。
+CUDA 时间 + 显存。RTX 4080, glibc 2.39 fast-path。
 
 ## 核心发现：scan kernel 占 87.7%
 

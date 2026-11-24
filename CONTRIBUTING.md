@@ -43,7 +43,7 @@ python -m pytest -q --require-gpu-kernels tests/test_cuda_kernels.py tests/test_
   tests/test_model_multi_negatives.py tests/test_pair_multi_negatives.py
 ```
 
-For a performance claim, compare the same warmed batches on the same GPU with the same precision and feature placement. Report batch size, history length, throughput or milliseconds per step, peak GPU memory and a correctness check. Use unprofiled timings for the comparison. A short Nsight Systems trace can show whether the GPU is waiting for the next batch. [Measurement examples](docs/performance_report.md)
+For a performance claim, compare the same warmed batches on the same GPU with the same precision and feature placement. Report batch size, history length, throughput or milliseconds per step, peak GPU memory and a correctness check. Use unprofiled timings for the comparison. A short Nsight Systems trace can show whether the GPU is waiting for the next batch. [Measurement examples](docs/performance.md)
 
 ## Preview or host the user docs
 
@@ -56,7 +56,9 @@ python -m mkdocs serve
 
 Open the localhost address printed by MkDocs to preview edits. Run `python -m mkdocs build --strict` for a production build. Serve the contents of `build/docs/` at the root or a subpath of a static HTTP host. Search uses the bundled index. Match the host's access controls to the intended audience before deployment.
 
-The [Documentation workflow](https://github.com/linkstream-lab/tgengine/actions/workflows/docs.yml) builds the same site and attaches it as `tgengine-docs` for repository readers. The [online guide](docs/index.md) also renders directly on GitHub. Add new user pages to the navigation in [mkdocs.yml](mkdocs.yml).
+The [Documentation workflow](https://github.com/linkstream-lab/tgengine/actions/workflows/docs.yml) builds the same site and attaches it as `tgengine-docs` for repository readers. The [online guide](docs/index.md) also renders directly on GitHub. The site includes source pages listed in the navigation, the configured stylesheet and evidence files listed in [mkdocs.yml](mkdocs.yml). Keep machine identifiers, account names and local paths out of published material.
+
+To update the performance tables, export the archived trials with `python benchmarks/export_docs_evidence.py` and check them with `--check`. Add `--plot` to regenerate the figure in an environment with Matplotlib installed.
 
 ## Submit your change
 

@@ -1,5 +1,5 @@
 {
-  "device": "scnu GeForce RTX 4080, 0000:3B:00.0, PCIe Gen3 x16",
+  "device": "GeForce RTX 4080, PCIe Gen3 x16",
   "dataset": "Full tgbl-comment",
   "events": 44314507,
   "train_events": 31020155,

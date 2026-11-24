@@ -18,4 +18,4 @@ The Wikipedia preset uses CUDA and downloads data into the working directory's `
 
 The default installation supports DyGFormer, FreeDyG, GraphMixer and TGN. Mamba acceleration requires a matching [mamba-ssm installation](https://github.com/state-spaces/mamba#installation). A native CUDA sampler build requires a compatible CUDA toolkit and host compiler.
 
-[User guide](https://github.com/linkstream-lab/tgengine/blob/main/docs/index.md) · [Adding a model](https://github.com/linkstream-lab/tgengine/blob/main/docs/adding_models.md) · [Performance measurements](https://github.com/linkstream-lab/tgengine/blob/main/docs/performance_report.md) · [Issue tracker](https://github.com/linkstream-lab/tgengine/issues)
+[User guide](https://github.com/linkstream-lab/tgengine/blob/main/docs/index.md) · [Adding a model](https://github.com/linkstream-lab/tgengine/blob/main/docs/adding_models.md) · [Performance measurements](https://github.com/linkstream-lab/tgengine/blob/main/docs/performance.md) · [Issue tracker](https://github.com/linkstream-lab/tgengine/issues)

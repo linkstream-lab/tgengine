@@ -14,15 +14,20 @@ nav:
   - Train and evaluate: training.md
   - Bring your own data: user_data.md
   - Add a model: adding_models.md
+  - Architecture: architecture.md
+  - GPU execution: gpu_execution.md
+  - Performance evidence: performance.md
   - Python API: api_reference.md
-exclude_docs: |
-  /dygformer_analysis.md
-  /foundation_model_design.md
-  /mamba_fwdbwd_research.md
-  /negative_sampling_design.md
-  /performance_report.md
-  /pypi.md
-  /releasing.md
+hooks:
+  - scripts/docs_site.py
+extra:
+  evidence_files:
+    - evidence/paired.csv
+    - evidence/schedule.csv
+    - evidence/activity.csv
+    - evidence/epochs.csv
+    - evidence/placement.csv
+    - evidence/window-speedup.png
 extra_css:
   - styles/docs.css
 validation:

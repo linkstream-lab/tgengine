@@ -10,7 +10,7 @@
 
 TGEngine 是 LinkStream Lab 开发的连续时间动态图训练框架，基于 PyTorch。对于每个带时间戳的交互事件，引擎采样此前发生的邻居交互、读取特征，再将批次交给模型。DyGFormer、FreeDyG、GraphMixer、TGN 和 DyGMamba 共用同一个训练入口。
 
-[English](README.md) · [用户文档](docs/index.md) · [首次 GPU 训练](docs/getting_started.md) · [性能报告](docs/performance_report.md)
+[English](README.md) · [用户文档](docs/index.md) · [首次 GPU 训练](docs/getting_started.md) · [性能报告](docs/performance.md)
 
 ## 运行第一个实验
 
@@ -51,13 +51,13 @@ metrics = train_from_yaml("dygformer/uci", overrides=["training.epochs=1"])
 
 时序索引和边特征表可以放在不同设备上。自动放置会先预留训练显存，余量足够时把特征表放进 GPU。表放在主存时，引擎按批读取需要的行，调度器可以把下一批的数据准备和上传与当前批次的 GPU 计算并行。[特征存储、INT8 缩放与 BF16 训练](docs/getting_started.md#large-histories-int8-edge-features-and-bf16)
 
-在 RTX 4080 上，两层 FP32 DyGMamba 使用完整的 tgbl-comment 图（4431 万次交互），128 维 INT8 边特征放在主存。每批 200 个事件，历史长度为 256 时，热身后**同步准备的单步耗时中位数为 19.58 ms，固定预取为 18.16 ms**。每次计时覆盖连续 64 步，包含优化器更新。[成对运行结果与 profiler 数据](benchmarks/results/tgbl-comment-training-io-4080.json)
+在 RTX 4080 上，两层 FP32 DyGMamba 使用完整 tgbl-comment 索引（4431 万次交互）和主存中的 128 维 INT8 特征。每批 200 个事件，K=256 时固定预取将训练单步耗时中位数从 **20.70 ms 降至 18.52 ms**。K=128 时同步准备更快。[计时区间、GPU 活跃占比与逐次结果](docs/performance.md#when-host-prefetch-helps)
 
 ## DyGFormer 性能对照
 
-以下是 RTX 4080 上每轮训练的用时。批大小为 200，按表中历史长度与 DyGLib 对齐了比较配置。[硬件、超参数与耗时分解](docs/performance_report.md)
+两侧均使用 TGEngine 的 DyGFormer 在 RTX 4080 上训练，每批 200 个事件。本地对照程序采用 DyGLib 风格的邻接表，在 CPU 上采样。表中记录一次训练遍历的时间，不含初始化和评估。[对照条件](docs/performance.md#historical-cpu-sampling-baseline)
 
-| 数据集 | 历史长度 | TGEngine | DyGLib |
+| 数据集 | 历史长度 | TGEngine | CPU 采样对照 |
 |---|---:|---:|---:|
 | Wikipedia | 32 | 17.3 秒 | 25.4 秒 |
 | Reddit | 64 | 86.2 秒 | 134.8 秒 |
@@ -65,6 +65,6 @@ metrics = train_from_yaml("dygformer/uci", overrides=["training.epochs=1"])
 
 ## 项目资料
 
-[数据格式与评估](docs/getting_started.md) · [工程架构](ARCHITECTURE.md) · [API 参考](docs/api_reference.md) · [示例](examples)
+[数据格式与评估](docs/getting_started.md) · [工程架构](docs/architecture.md) · [API 参考](docs/api_reference.md) · [示例](examples)
 
 [讨论区](https://github.com/linkstream-lab/tgengine/discussions) · [贡献指南](CONTRIBUTING.md) · [报告安全问题](SECURITY.md) · [软件引用](CITATION.cff) · [MIT 许可证](LICENSE)

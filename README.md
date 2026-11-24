@@ -10,7 +10,7 @@
 
 TGEngine is LinkStream Lab’s PyTorch framework for training on continuous-time dynamic graphs. For each timestamped interaction, the engine samples earlier neighbors, gathers their features and prepares a batch for the model. DyGFormer, FreeDyG, GraphMixer, TGN and DyGMamba share the same training entry point.
 
-[中文](README_zh.md) · [User documentation](docs/index.md) · [First GPU run](docs/getting_started.md) · [Performance report](docs/performance_report.md)
+[中文](README_zh.md) · [User documentation](docs/index.md) · [First GPU run](docs/getting_started.md) · [Performance report](docs/performance.md)
 
 ## Run your first experiment
 
@@ -51,13 +51,13 @@ We strongly recommend an NVIDIA GPU for training acceptance and performance meas
 
 The temporal index and edge feature table can live on different devices. With automatic placement, the engine reserves memory for training, then puts the feature table on the GPU if it fits. A host-resident table supplies the rows needed for each batch. The scheduler can overlap preparation and transfer of the next batch with the current GPU step. [Feature storage, INT8 scales, and BF16 training](docs/getting_started.md#large-histories-int8-edge-features-and-bf16)
 
-On an RTX 4080, a two-layer FP32 DyGMamba trained on the full tgbl-comment graph (44.3 million events) with 128-dimensional INT8 edge features in host memory. With 200 events per batch, the median warmed training step at history length 256 took **19.58 ms with synchronous preparation** and **18.16 ms with fixed prefetch**. These measurements cover 64 timed steps per run, including the optimizer update. [Paired runs and profiler data](benchmarks/results/tgbl-comment-training-io-4080.json)
+On an RTX 4080, a two-layer FP32 DyGMamba trained on a full tgbl-comment index of 44.3 million events with 128-dimensional INT8 features in host memory. At 200 events per batch and K=256, fixed prefetch reduced the median training step from **20.70 to 18.52 ms**. At K=128, synchronous preparation was faster. [Timing windows, GPU activity and trial data](docs/performance.md#when-host-prefetch-helps)
 
 ## DyGFormer benchmark
 
-One epoch on an RTX 4080, with batch size 200 and matched DyGLib comparison settings. The history length below identifies the benchmark configuration. [Hardware, hyperparameters and timing breakdown](docs/performance_report.md)
+Both paths ran TGEngine’s DyGFormer on an RTX 4080 with 200 events per batch. The local reference sampled on the CPU using a DyGLib-style adjacency list. The times cover a training pass and exclude setup and evaluation. [Benchmark conditions](docs/performance.md#historical-cpu-sampling-baseline)
 
-| Dataset | History length | TGEngine | DyGLib |
+| Dataset | History length | TGEngine | CPU-sampled reference |
 |---|---:|---:|---:|
 | Wikipedia | 32 | 17.3 s | 25.4 s |
 | Reddit | 64 | 86.2 s | 134.8 s |
@@ -65,6 +65,6 @@ One epoch on an RTX 4080, with batch size 200 and matched DyGLib comparison sett
 
 ## Project resources
 
-[Bring your own data](docs/user_data.md) · [Training and evaluation](docs/training.md) · [Architecture](ARCHITECTURE.md) · [API reference](docs/api_reference.md) · [Examples](examples)
+[Bring your own data](docs/user_data.md) · [Training and evaluation](docs/training.md) · [Architecture](docs/architecture.md) · [API reference](docs/api_reference.md) · [Examples](examples)
 
 [Discussions](https://github.com/linkstream-lab/tgengine/discussions) · [Contributing](CONTRIBUTING.md) · [Security reports](SECURITY.md) · [Software citation](CITATION.cff) · [MIT license](LICENSE)

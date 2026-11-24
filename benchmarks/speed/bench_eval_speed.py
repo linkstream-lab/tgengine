@@ -1,4 +1,4 @@
-"""Evaluation speed benchmark: TGEngine vs DyGLib on Reddit.
+"""Evaluation speed benchmark: GPU sampling vs a local CPU-sampled reference on Reddit.
 
 Compares ThreeWayEval (random + historical + inductive) speed.
 Uses random model weights — we only care about speed, not accuracy.
@@ -304,7 +304,7 @@ def main():
     tge_per_step = tge_eval_time / (test_steps * 3) * 1000
     dyg_per_step = dyg_eval_time / (test_steps * 3) * 1000
     print(f"  {'TGEngine':<15} {tge_eval_time:>6.1f}s {tge_eval_time/3:>8.1f}s {tge_per_step:>8.2f}ms {'—':>10}")
-    print(f"  {'DyGLib':<15} {dyg_eval_time:>6.1f}s {dyg_eval_time/3:>8.1f}s {dyg_per_step:>8.2f}ms {dyg_eval_time/tge_eval_time:>9.2f}x")
+    print(f"  {'CPU sample':<15} {dyg_eval_time:>6.1f}s {dyg_eval_time/3:>8.1f}s {dyg_per_step:>8.2f}ms {dyg_eval_time/tge_eval_time:>9.2f}x")
     print()
     print(f"  TGEngine eval speedup: {dyg_eval_time/tge_eval_time:.2f}x")
 

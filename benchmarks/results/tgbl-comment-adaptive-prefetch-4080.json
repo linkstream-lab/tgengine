@@ -1,5 +1,5 @@
 {
-  "gpu": "scnu RTX 4080 16 GB PCI 3B:00.0",
+  "gpu": "RTX 4080 16 GB",
   "dataset": "tgbl-comment",
   "events": 44314507,
   "train_events": 31020155,

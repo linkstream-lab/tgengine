@@ -2,7 +2,7 @@
 
 ## 批量历史查询与负采样池更新（2026-11-25）
 
-scnu RTX 4080，PyTorch 2.9.1+cu128，每批 200 个正例。下面是同批输入、相同精度、无 profiler 的毫秒数。每组前后交替四轮，分别取中位数。Reddit 使用完整的 591,723 条事件，从训练段中点热身 8 批、计时 24 批。
+RTX 4080，PyTorch 2.9.1+cu128，每批 200 个正例。下面是同批输入、相同精度、无 profiler 的毫秒数。每组前后交替四轮，分别取中位数。Reddit 使用完整的 591,723 条事件，从训练段中点热身 8 批、计时 24 批。
 
 | Reddit 工作负载 | 原实现 ms/批 | 新实现 ms/批 | 加速 |
 |---|---:|---:|---:|
@@ -41,7 +41,7 @@ python -m benchmarks.speed.bench_batch_operators --suite all --dataset tgbl-comm
 
 ## 时间窗口、流式更新与批量历史负采样（2026-11-25）
 
-scnu 物理 RTX 4080，PyTorch 2.9.1+cu128，FP32，batch=200。Reddit 取完整 591,723 条事件，tgbl-comment 取完整 44,314,507 条事件。两者都在训练段中点开始，固定输入，A/B 顺序交替四轮。Reddit 每轮热身 8 步、计时 32 步，大图热身 4 步、计时 16 步。表中为无 profiler 的中位数，单位为 ms/批，括号内为前后中位数之比。训练步包含数据准备、前向、反向和 Adam 更新。[Reddit 原始记录](../benchmarks/results/reddit-temporal-ops-4080.json) · [全图原始记录](../benchmarks/results/tgbl-comment-temporal-ops-4080.json)
+RTX 4080，PyTorch 2.9.1+cu128，FP32，batch=200。Reddit 取完整 591,723 条事件，tgbl-comment 取完整 44,314,507 条事件。两者都在训练段中点开始，固定输入，A/B 顺序交替四轮。Reddit 每轮热身 8 步、计时 32 步，大图热身 4 步、计时 16 步。表中为无 profiler 的中位数，单位为 ms/批，括号内为前后中位数之比。训练步包含数据准备、前向、反向和 Adam 更新。[Reddit 原始记录](../benchmarks/results/reddit-temporal-ops-4080.json) · [全图原始记录](../benchmarks/results/tgbl-comment-temporal-ops-4080.json)
 
 | 操作与对照 | Reddit | 全图 tgbl-comment |
 |---|---:|---:|
@@ -72,7 +72,7 @@ scripts/run_mamba.sh -m benchmarks.speed.bench_temporal_ops --data-root "$DATA_R
 
 ## 训练时并行取数和上传（2026-11-24）
 
-全量 tgbl-comment，44,314,507 条事件，128 维 INT8 边特征放主存，索引放 scnu RTX 4080。FP32 DyGMamba，宽 64、两层，batch 200，使用 CUDA Graph 重放，关闭显存特征缓存。对照在同一进程内交替四轮，从相同权重、随机种子和训练中点开始，每步执行前向、反向和 Adam 更新。固定模式热身 16 步，自动模式热身 48 步（含校准），都在后续 64 步无 profiler 计时。以下列出 ms/步中位数，吞吐变化取同轮配对比的中位数。[逐轮吞吐、损失、短窗口 AP、峰值显存和时间线统计](../benchmarks/results/tgbl-comment-training-io-4080.json)
+全量 tgbl-comment，44,314,507 条事件，128 维 INT8 边特征放主存，索引放 RTX 4080。FP32 DyGMamba，宽 64、两层，batch 200，使用 CUDA Graph 重放，关闭显存特征缓存。对照在同一进程内交替四轮，从相同权重、随机种子和训练中点开始，每步执行前向、反向和 Adam 更新。固定模式热身 16 步，自动模式热身 48 步（含校准），都在后续 64 步无 profiler 计时。以下列出 ms/步中位数，吞吐变化取同轮配对比的中位数。[逐轮吞吐、损失、短窗口 AP、峰值显存和时间线统计](../benchmarks/results/tgbl-comment-training-io-4080.json)
 
 | K | 训练取数策略 | 旧版 ms/步 | 新版 ms/步 | 配对吞吐变化 |
 |---:|---|---:|---:|---:|
@@ -95,7 +95,7 @@ scripts/run_mamba.sh -m benchmarks.speed.bench_temporal_ops --data-root "$DATA_R
 
 ## 历史负采样与连续时间查询的重复量（2026-11-24）
 
-scnu RTX 4080，无 profiler，和 `86e40fa` 的同一历史负采样策略交替对照四轮。采样池 8,192 个节点，每节点 512 槽，一半节点已填满，其余为空。每轮热身 16 步、计时 96 步。微秒数为中位数。新版读取已有计数和一个目标槽，同批多个事件写同一槽时按先后顺序保留最后一个。[逐窗口数据和训练损失](../benchmarks/results/historical-negative-4080.json)
+RTX 4080，无 profiler，和 `86e40fa` 的同一历史负采样策略交替对照四轮。采样池 8,192 个节点，每节点 512 槽，一半节点已填满，其余为空。每轮热身 16 步、计时 96 步。微秒数为中位数。新版读取已有计数和一个目标槽，同批多个事件写同一槽时按先后顺序保留最后一个。[逐窗口数据和训练损失](../benchmarks/results/historical-negative-4080.json)
 
 | 每批正事件 | 仅抽样，旧 → 新（µs） | 抽样及更新，旧 → 新（µs） |
 |---:|---:|---:|
@@ -120,7 +120,7 @@ scnu RTX 4080，无 profiler，和 `86e40fa` 的同一历史负采样策略交�
 
 ## Reddit DyGFormer 的 attention 与全零节点投影（2026-11-24）
 
-在 scnu 的 RTX 4080 上，以 `b5dfde1` 的普通 Reddit 入口为基线。K=63、patch=2、batch=200，FP32 训练，CUDA Graph 重放，GPU 常驻 FP32 边表。每个候选都从相同的参数、空 Adam 状态和 seed 42 开始，取训练中段相同的 12 批热身，再连续计时 96 批，含窗口内重新捕获。共四组交替顺序，无 profiler。所有窗口均完成 108 次参数更新。AP 使用前八个验证批次和固定评估种子。[逐窗口实测](../benchmarks/results/reddit-dygformer-attention-nodes-4080.csv)
+在 RTX 4080 上，以 `b5dfde1` 的普通 Reddit 入口为基线。K=63、patch=2、batch=200，FP32 训练，CUDA Graph 重放，GPU 常驻 FP32 边表。每个候选都从相同的参数、空 Adam 状态和 seed 42 开始，取训练中段相同的 12 批热身，再连续计时 96 批，含窗口内重新捕获。共四组交替顺序，无 profiler。所有窗口均完成 108 次参数更新。AP 使用前八个验证批次和固定评估种子。[逐窗口实测](../benchmarks/results/reddit-dygformer-attention-nodes-4080.csv)
 
 | 候选 | ms/步中位数 | 吞吐相对基线 | 短窗口 AP |
 |---|---:|---:|---:|
@@ -137,7 +137,7 @@ scnu RTX 4080，无 profiler，和 `86e40fa` 的同一历史负采样策略交�
 
 ## 单卡训练时动态选择主存预取（2026-11-24）
 
-在 scnu RTX 4080 上比较同一引擎的固定同步、固定预取和自动调度。全量 tgbl-comment 索引在显存，44,314,507 行 × 128 维 INT8 边特征在主存，有效边去重传输，scale 为 1/127。两层 CUDA DyGMamba，FP32，宽度 64，每批 200 个正事件。同一 seed 42、训练中点、相同批次和参数初始化，每种配置交替四轮。前 12 步热身，接着 64 步涵盖首次决策，再计 96 个稳态步。三个窗口内每批都完成一次 Adam 更新。下表耗时为无 profiler 的中位数，括号给出四轮范围。最右两列是另取 16 步的 Nsight Systems 时间线。[全部窗口、显存与 trace 统计](../benchmarks/results/tgbl-comment-adaptive-prefetch-4080.json)
+在 RTX 4080 上比较同一引擎的固定同步、固定预取和自动调度。全量 tgbl-comment 索引在显存，44,314,507 行 × 128 维 INT8 边特征在主存，有效边去重传输，scale 为 1/127。两层 CUDA DyGMamba，FP32，宽度 64，每批 200 个正事件。同一 seed 42、训练中点、相同批次和参数初始化，每种配置交替四轮。前 12 步热身，接着 64 步涵盖首次决策，再计 96 个稳态步。三个窗口内每批都完成一次 Adam 更新。下表耗时为无 profiler 的中位数，括号给出四轮范围。最右两列是另取 16 步的 Nsight Systems 时间线。[全部窗口、显存与 trace 统计](../benchmarks/results/tgbl-comment-adaptive-prefetch-4080.json)
 
 | K | 策略 | 含校准的 64 步（秒） | 稳态 ms/步（范围） | 正事件/s | 模型前后向 kernel 时间占比 | 设备活跃占比 |
 |---:|---|---:|---:|---:|---:|---:|
@@ -160,7 +160,7 @@ scnu RTX 4080，无 profiler，和 `86e40fa` 的同一历史负采样策略交�
 
 ## 主存边特征训练的 CUDA Graph 重放与部分显存缓存（2026-11-24）
 
-scnu RTX 4080 16 GB，完整 tgbl-comment，44,314,507 条事件。时间索引在 GPU，128 维边特征由真实时间和评论字数构造，以 INT8 存在主存，scale 为 1/127。DyGMamba 使用原生 CUDA scan、两层、宽度 64、端点合批。GraphMixer 宽度 64，关闭 dropout。所有对照均用 FP32 训练、Adam、每批 200 个正事件和等量负例，seed 42。同一训练中点重新初始化模型，预热 48 次真实更新，保留捕获的图，再计时 64 次更新，三轮轮换顺序。每个计时窗口都有 64 次 Adam 更新，吞吐数据均来自无 profiler 的运行。[各轮时间、显存、损失、AP 与流量](../benchmarks/results/tgbl-comment-host-execution-4080.json)
+RTX 4080 16 GB，完整 tgbl-comment，44,314,507 条事件。时间索引在 GPU，128 维边特征由真实时间和评论字数构造，以 INT8 存在主存，scale 为 1/127。DyGMamba 使用原生 CUDA scan、两层、宽度 64、端点合批。GraphMixer 宽度 64，关闭 dropout。所有对照均用 FP32 训练、Adam、每批 200 个正事件和等量负例，seed 42。同一训练中点重新初始化模型，预热 48 次真实更新，保留捕获的图，再计时 64 次更新，三轮轮换顺序。每个计时窗口都有 64 次 Adam 更新，吞吐数据均来自无 profiler 的运行。[各轮时间、显存、损失、AP 与流量](../benchmarks/results/tgbl-comment-host-execution-4080.json)
 
 | 最终版本，自动预取 | eager ms/步 | 重放 ms/步 | 重放相对 eager 的配对吞吐比 | 重放 + 1 GiB 缓存 ms/步 | 无缓存重放峰值，已分配 / 已预留 GiB | 无缓存重放验证 AP |
 |---|---:|---:|---:|---:|---:|---:|
@@ -191,7 +191,7 @@ K=256 的 Nsight Systems 时间线另取 16 个稳定步。无缓存重放提交
 
 ## 全图主存 INT8 去重传输（2026-11-24）
 
-scnu 物理 RTX 4080，全量 tgbl-comment 的 44,314,507 行 × 128 列 INT8 表。自动放置时把整张卡的容量声明为训练预留，让同一张可装入显存的表实际走主存路径，时间索引仍在 GPU。两层原生 CUDA DyGMamba，FP32，`d_model=64`，每批 200 个正事件和 200 个负目标，三个端点合批。每种设置用相同初始权重、seed 42 和训练中段的相同事件，热身 12 步后计时 96 步，交替四轮。每个计时窗口都完成了 96 次 Adam 更新。以下为无 profiler 的端到端耗时中位数。两个 K 的 PyTorch 已分配显存峰值分别为 2.58 和 3.32 GiB。[逐窗口耗时、损失、显存和载荷计数](../benchmarks/results/tgbl-comment-unique-host-4080.json)
+RTX 4080，全量 tgbl-comment 的 44,314,507 行 × 128 列 INT8 表。自动放置时把整张卡的容量声明为训练预留，让同一张可装入显存的表实际走主存路径，时间索引仍在 GPU。两层原生 CUDA DyGMamba，FP32，`d_model=64`，每批 200 个正事件和 200 个负目标，三个端点合批。每种设置用相同初始权重、seed 42 和训练中段的相同事件，热身 12 步后计时 96 步，交替四轮。每个计时窗口都完成了 96 次 Adam 更新。以下为无 profiler 的端到端耗时中位数。两个 K 的 PyTorch 已分配显存峰值分别为 2.58 和 3.32 GiB。[逐窗口耗时、损失、显存和载荷计数](../benchmarks/results/tgbl-comment-unique-host-4080.json)
 
 | K | 主存读取 | 稠密 → 去重 ms/步 | 稠密 → 去重 正事件/s | 吞吐变化 | 8 批验证 AP |
 |---:|---|---:|---:|---:|---:|
@@ -255,7 +255,7 @@ scripts/run_mamba.sh -m benchmarks.speed.bench_resident_mamba "$WORK"
 
 ## 全图、128 维主存特征的 DyGMamba（2026-11-24）
 
-scnu RTX 4080（PCIe Gen3 ×16），完整 tgbl-comment 的 44,314,507 条事件。原始数据没有 128 列原生边属性。对距首事件的日内相位以及 `log1p(num_words)` 各取 32 个谐波的正弦、余弦，物化为 128 列。FP32 表占 22.69 GB（21.13 GiB），计时前全部读入主存，时间索引和模型常驻 GPU。两层原生 CUDA Mamba，`d_model=64`、`d_edge=128`，每批 200 个正事件、一个随机负目标、三个端点合批，FP32 Adam，seed 42。主存模式使用 eager，不启用 CUDA Graph。每组从训练段中点和相同权重开始，热身 12 步，独立计 96 步，最后评估八批 AP；各模式反转顺序复测。另用 Nsight 采集热身后的 12 步。[原始计时、NVML 采样、Nsight 区间及量化误差](../benchmarks/results/tgbl-comment-full-host128-4080.json)
+RTX 4080（PCIe Gen3 ×16），完整 tgbl-comment 的 44,314,507 条事件。原始数据没有 128 列原生边属性。对距首事件的日内相位以及 `log1p(num_words)` 各取 32 个谐波的正弦、余弦，物化为 128 列。FP32 表占 22.69 GB（21.13 GiB），计时前全部读入主存，时间索引和模型常驻 GPU。两层原生 CUDA Mamba，`d_model=64`、`d_edge=128`，每批 200 个正事件、一个随机负目标、三个端点合批，FP32 Adam，seed 42。主存模式使用 eager，不启用 CUDA Graph。每组从训练段中点和相同权重开始，热身 12 步，独立计 96 步，最后评估八批 AP；各模式反转顺序复测。另用 Nsight 采集热身后的 12 步。[原始计时、NVML 采样、Nsight 区间及量化误差](../benchmarks/results/tgbl-comment-full-host128-4080.json)
 
 | K | 预取 | ms/步（范围） | 正事件/s | 已分配 / 预留 GiB | Nsight 活跃 | NVML 显存读写忙碌 | H2D GB/s |
 |---:|---|---:|---:|---:|---:|---:|---:|
@@ -283,7 +283,7 @@ nsys profile --trace=cuda,nvtx --sample=none --cpuctxsw=none --capture-range=cud
 
 ## 长历史训练、宽边特征与显存容量（2026-11-24）
 
-下列对照在 scnu 的物理 RTX 4080 上使用 FP32。训练计时包含批次准备、负采样、前向、反向和 Adam 更新。各比较固定输入顺序、精度、模型和随机种子，计时与 profiler 分开运行。[逐窗口耗时、显存、损失与验证指标](../benchmarks/results/feature-placement-4080.json)
+下列对照在 RTX 4080 上使用 FP32。训练计时包含批次准备、负采样、前向、反向和 Adam 更新。各比较固定输入顺序、精度、模型和随机种子，计时与 profiler 分开运行。[逐窗口耗时、显存、损失与验证指标](../benchmarks/results/feature-placement-4080.json)
 
 ### 共享历史读取
 
@@ -474,7 +474,7 @@ CPU 和 CUDA 上，索引返回的 ID、时间、掩码、特征逐元素等于�
 
 ### 复现
 
-使用兼容的 CUDA Mamba 与 causal-conv1d 环境。scnu 通过项目的 glibc 2.39 启动器运行，测试环境为 PyTorch 2.9.1+cu128、驱动 570.172.08。两侧使用相同的 causal-conv1d CUDA 扩展及匹配的 cuDNN 9，均设置 OMP_NUM_THREADS=4。先为每个特征组合创建独立数据目录；首 100 万条加 `--events 1000000`，单列加 `--features words`。在单列配置中设置 `data.edge_columns: [words]`。以下基线命令使用提交 `35d4db5` 的代码和配置。执行前选定目标卡并设置 DATA_ROOT 和 RAW_CSV。
+使用兼容的 CUDA Mamba 与 causal-conv1d 环境。测试环境为 PyTorch 2.9.1+cu128、驱动 570.172.08。两侧使用相同的 causal-conv1d CUDA 扩展及匹配的 cuDNN 9，均设置 OMP_NUM_THREADS=4。先为每个特征组合创建独立数据目录；首 100 万条加 `--events 1000000`，单列加 `--features words`。在单列配置中设置 `data.edge_columns: [words]`。以下基线命令使用提交 `35d4db5` 的代码和配置。执行前选定目标卡并设置 DATA_ROOT 和 RAW_CSV。
 
 ```bash
 python benchmarks/speed/prepare_comment.py "$RAW_CSV" "$DATA_ROOT/tgbl-comment/events_edgelist.csv"
@@ -488,7 +488,7 @@ scripts/run_mamba.sh -m tgengine train "$cfg" data.root="$DATA_ROOT" training.ep
 
 ## 概述
 
-TGEngine 是面向连续时间动态图（CTDG）链接预测的高性能训练/推理框架。本报告对比 TGEngine 与 DyGLib（学术界最广泛使用的 CTDG 实现库）在标准 benchmark 数据集上的端到端训练性能。
+历史训练对照使用同一个 TGEngine DyGFormer 模型，分别接入 GPU 采样和本地 DyGLib 风格的 CPU 采样。当前训练、算子和精度证据见[性能指南](performance.md)。
 
 ## 带边特征的固定形状训练批次重放
 
@@ -526,7 +526,7 @@ Reddit，单张 RTX 4080，FP32，batch size 200，K=63，patch=2。两次采集
 
 在 PyTorch Profiler 的 8 步中，按发射调用所属阶段归因，负采样与批次准备占设备活动时长之和的 1.2%。按发射算子归因，`aten::mm`、`aten::addmm` 和 `aten::bmm` 合计占 54.7%。由此将减少模型前向和反向的细粒度调度列为优先验证的框架优化。Nsight 下每步均值为 44.3 ms，先前无 profiler 的完整首轮平均为 34.45 ms；采集会扰动 CPU 发射节奏，上述空档比例不能直接换算为可实现的加速比。[无 profiler 的首轮数据](../benchmarks/results/reddit-pair-first-epoch-4080.csv)
 
-以下命令在已安装 TGEngine 的环境中，从仓库根目录采集同一配置。scnu 上按 AGENTS.md 选择物理 RTX 4080，并用训练启动器替换 `python`。算子 trace 可在 Perfetto 中打开，`.nsys-rep` 可在 Nsight Systems 中打开。
+以下命令在已安装 TGEngine 的环境中，从仓库根目录采集同一配置。算子 trace 可在 Perfetto 中打开，`.nsys-rep` 可在 Nsight Systems 中打开。
 
 ```bash
 python benchmarks/speed/profile_sync_training.py configs/dygformer/reddit.yaml --data-root "$DATA_ROOT" --trace reddit.trace.json.gz
@@ -606,17 +606,17 @@ python benchmarks/speed/bench_feature_training.py --data-root "$DATA_ROOT" --dat
 **硬件**: NVIDIA GeForce RTX 4080 (16GB), PyTorch 2.10+cu128
 
 **模型**: DyGFormer (2 layers, 2 heads, d_model=172, d_channel=50)
-- 两个框架使用完全相同的模型架构、超参数和损失函数
-- 唯一差异在于数据准备 pipeline（邻居采样 + 数据组织）
+- 两侧使用相同的模型类、超参数与损失函数，各自初始化权重并抽取负例。
+- 本地对照以 NumPy 在 CPU 上采样，并将批次上传到 GPU。
 
 **对比维度**:
 
-| 组件 | TGEngine | DyGLib |
+| 组件 | TGEngine | CPU 采样对照 |
 |------|----------|--------|
 | 邻居存储 | GPU-resident T-CSR (frozen sorted CSR) | CPU sorted adjacency list |
 | 邻居采样 | `torch.searchsorted` 向量化 (1 call) | Python for-loop + `np.searchsorted` |
 | 数据传输 | 全 GPU，零拷贝 | 每步 numpy → torch → `.to(device)` |
-| Co-occurrence 编码 | O(K) scatter_add (K>64) / O(K²) broadcast (K≤64) | O(K²) broadcast |
+| Co-occurrence 编码 | 两侧均使用 TGEngine DyGFormer 的实现 | 同左 |
 | 模型计算 | 相同 | 相同 |
 
 **数据集** (超参数完全对齐 DyGLib `utils/load_configs.py`):
@@ -633,7 +633,7 @@ python benchmarks/speed/bench_feature_training.py --data-root "$DATA_ROOT" --dat
 
 ### 端到端 Epoch 时间
 
-| Dataset | K | TGEngine | DyGLib | **Speedup** | Pipeline Speedup |
+| Dataset | K | TGEngine | CPU 采样对照 | **Speedup** | Pipeline Speedup |
 |---------|---|----------|--------|-------------|-----------------|
 | Wikipedia | 32 | 17.3s | 25.4s | **1.47x** | 6.6x |
 | Reddit | 64 | 86.2s | 134.8s | **1.56x** | 4.9x |
@@ -644,7 +644,7 @@ python benchmarks/speed/bench_feature_training.py --data-root "$DATA_ROOT" --dat
 #### Wikipedia (K=32, sparse graph, d_edge=172)
 
 ```
-Component              TGEngine     DyGLib    Speedup
+Component              TGEngine     CPU 采样对照    Speedup
 ──────────────────── ────────── ────────── ──────────
 Pipeline/Sampling        1.83ms    12.05ms     6.57x
 Model Forward           15.85ms    11.30ms     0.71x *
@@ -655,7 +655,7 @@ TOTAL                   38.02ms    43.61ms     1.15x
 #### Reddit (K=64, medium-density graph, d_edge=172)
 
 ```
-Component              TGEngine     DyGLib    Speedup
+Component              TGEngine     CPU 采样对照    Speedup
 ──────────────────── ────────── ────────── ──────────
 Pipeline/Sampling        3.69ms    17.89ms     4.85x
 Model Forward           14.78ms    12.25ms     0.83x *
@@ -666,7 +666,7 @@ TOTAL                   39.22ms    51.09ms     1.30x
 #### LastFM (K=512, dense graph, d_edge=2)
 
 ```
-Component              TGEngine     DyGLib    Speedup
+Component              TGEngine     CPU 采样对照    Speedup
 ──────────────────── ────────── ────────── ──────────
 Pipeline/Sampling        1.70ms    10.17ms     5.99x
 Model Forward           13.88ms    12.60ms     0.91x *
@@ -674,12 +674,12 @@ Backward+Optim          20.26ms    19.14ms     0.95x
 TOTAL                   35.83ms    41.91ms     1.17x
 ```
 
-> \* Forward 时间差异说明：DyGLib 的 pipeline 计时包含 `.to(device)` 的异步调度，但 GPU 实际的 H2D copy 可能延迟到 forward 开始时才完成。因此 DyGLib 的 "pipeline" 偏高而 "forward" 偏低。epoch 总时间是最可靠的对比指标。
+> \* Forward 时间差异说明：CPU 采样对照的 pipeline 计时包含 `.to(device)` 的异步调度，但 GPU 实际的 H2D copy 可能延迟到 forward 开始时才完成。因此 CPU 采样对照的 "pipeline" 偏高而 "forward" 偏低。epoch 总时间是最可靠的对比指标。
 
 ### 时间占比分析
 
 ```
-           TGEngine                      DyGLib
+           TGEngine                      CPU 采样对照
            ┌─────────────────────┐       ┌─────────────────────┐
 Wikipedia  │ 5% │   42%   │ 53% │       │  28%  │ 26% │ 47% │
 Reddit     │ 9% │   38%   │ 53% │       │  35%  │ 24% │ 41% │
@@ -688,7 +688,7 @@ LastFM     │ 5% │   39%   │ 57% │       │  24%  │ 30% │ 46% │
             Pipeline Forward Backward     Pipeline Forward Backward
 ```
 
-**关键观察**: DyGLib 的 pipeline 占比 24-35%（CPU 瓶颈），TGEngine 的 pipeline 仅占 5-9%（GPU 向量化后接近消除）。TGEngine 的时间分布高度集中在模型计算（forward + backward > 90%），说明 pipeline overhead 已最小化。
+**关键观察**: CPU 采样对照的 pipeline 占比 24-35%（CPU 瓶颈），TGEngine 的 pipeline 仅占 5-9%（GPU 向量化后接近消除）。TGEngine 的时间分布高度集中在模型计算（forward + backward > 90%），说明 pipeline overhead 已最小化。
 
 ---
 
@@ -697,7 +697,7 @@ LastFM     │ 5% │   39%   │ 57% │       │  24%  │ 30% │ 46% │
 ### 为什么 Reddit 加速最大（1.56x）？
 
 Reddit 是"甜蜜点"：
-- **中等密度** (avg_deg=122): 每个节点都能采满 K=64 个邻居，DyGLib 的 for-loop 每次需要处理 64 条记录
+- **中等密度** (avg_deg=122): 每个节点都能采满 K=64 个邻居，CPU 采样对照的 for-loop 每次需要处理 64 条记录
 - **中等规模** (470K train edges): 足够多的 steps（2354/epoch）让 per-step 开销累积明显
 - **d_edge=172**: 高维特征放大了 CPU→GPU 传输代价（每步 3×BS×K×172×4 bytes ≈ 25MB）
 
@@ -713,7 +713,7 @@ Reddit 是"甜蜜点"：
 ### 加速为什么"只有" 1.3-1.6x？
 
 TGEngine 的 pipeline 提速 5-7x，但端到端只提速 1.3-1.6x，因为：
-1. **Pipeline 不是唯一瓶颈**: 即使 DyGLib 的 pipeline 也只占 25-35%
+1. **Pipeline 不是唯一瓶颈**: 即使 CPU 采样对照的 pipeline 也只占 25-35%
 2. **Forward + Backward 相同**: 模型计算（60-75% 时间）无法通过 pipeline 优化加速
 3. **PyTorch 的 autograd 是真正的底层瓶颈**: backward 占 40-57%
 
@@ -748,7 +748,7 @@ TGEngine 的 pipeline 提速 5-7x，但端到端只提速 1.3-1.6x，因为：
 
 ### Reddit ThreeWayEval (K=64, BS=200, test set = 100,868 edges)
 
-| 指标 | TGEngine | DyGLib | Speedup |
+| 指标 | TGEngine | CPU 采样对照 | Speedup |
 |------|----------|--------|---------|
 | 总评估时间 (3 passes) | **20.5s** | 40.6s | **1.98x** |
 | 单 pass 时间 | 6.8s | 13.5s | 1.98x |
@@ -759,15 +759,15 @@ TGEngine 的 pipeline 提速 5-7x，但端到端只提速 1.3-1.6x，因为：
 | 因素 | 训练 | 评估 |
 |------|------|------|
 | Backward | 占 50%+，两者相同 | 无 |
-| Pipeline 占比 | 25-35% (DyGLib) | ~50% (DyGLib，无 backward) |
+| Pipeline 占比 | 25-35% (CPU 采样对照) | ~50% (CPU 采样对照，无 backward) |
 | 负采样 passes | 1x | 3x (放大 pipeline 开销) |
 
-评估时 pipeline 是主要瓶颈（占 DyGLib 评估时间的 ~50%），因此 TGEngine 的 GPU pipeline 优势被充分发挥，实现接近 2x 加速。
+评估时 pipeline 是主要瓶颈（占 CPU 采样对照评估时间的 ~50%），因此 TGEngine 的 GPU pipeline 优势被充分发挥，实现接近 2x 加速。
 
 ### Per-Batch 评估分解
 
 ```
-                    TGEngine            DyGLib
+                    TGEngine            CPU 采样对照
                     ────────            ──────
 Pipeline:            ~3.6ms             ~17ms (CPU loop + transfer)
 Forward (no grad):   ~10ms              ~10ms (相同模型)
@@ -775,7 +775,7 @@ Forward (no grad):   ~10ms              ~10ms (相同模型)
 Total/step:         ~13.5ms            ~26.8ms
 ```
 
-评估时没有 backward，forward 时间相对减半（no grad → 无中间状态保存），pipeline 从训练时的 10% 占比升到 ~27% (TGEngine) / ~63% (DyGLib)。
+评估时没有 backward，forward 时间相对减半（no grad → 无中间状态保存），pipeline 从训练时的 10% 占比升到 ~27% (TGEngine) / ~63% (CPU 采样对照)。
 
 ---
 
@@ -814,9 +814,9 @@ Total/step:         ~13.5ms            ~26.8ms
 
 ## 语义正确性
 
-- TGEngine 和 DyGLib 执行完全相同的邻居采样语义：对每个节点取 query_time 之前最近的 K 个邻居
-- Co-occurrence 编码经 `torch.allclose(atol=1e-5)` 验证与 O(K²) broadcast 逐元素一致
-- 训练精度已在 UCI 数据集上对齐：TGEngine **0.9610 AP** vs DyGLib **0.9613 AP**（差异 < 0.03pp，在随机种子方差内）
+- TGEngine 和 CPU 采样对照执行完全相同的邻居采样语义：对每个节点取 query_time 之前最近的 K 个邻居
+- Co-occurrence 编码经 `torch.allclose(atol=1e-5)` 验证与 O(K²) broadcast 参考实现的结果一致
+- UCI 历史记录给出 TGEngine 0.9610 AP 与参考值 0.9613 AP，未报告多种子的方差。
 
 ---
 
@@ -829,6 +829,6 @@ Total/step:         ~13.5ms            ~26.8ms
 | **Pipeline 加速** | 4.9x - 6.6x（核心数据准备模块） |
 | **内存效率** | Co-occurrence: 629MB → 2MB (K=512) |
 | **正确性** | 逐元素验证一致，AP 对齐论文数字 |
-| **适用范围** | 框架级优化，所有 CTDG 模型自动受益 |
+| **适用范围** | 表中列出的 DyGFormer 数据集与配置 |
 
-TGEngine 通过 GPU-resident 存储 + 向量化 pipeline 将数据准备开销从训练瓶颈（25-35%）压缩到噪声级别（5-9%），使训练时间高度集中在模型计算本身。当前 1.3-1.6x 的加速已接近 Amdahl 定律的理论上限；进一步提速需进入模型计算层面（compile, fp16, flash attention）。
+在上述三组 DyGFormer 配置中，GPU 采样把数据准备在训练单步中的占比从 25–35% 降至 5–9%。不同模型、特征宽度和历史长度的收益见[成对测量](performance.md)。

@@ -1,5 +1,5 @@
 {
-  "gpu": "scnu GeForce RTX 4080, PCI 3B:00.0",
+  "gpu": "GeForce RTX 4080",
   "dataset": "tgbl-comment",
   "events": 44314507,
   "train_events": 31020155,
