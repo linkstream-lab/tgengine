@@ -11,6 +11,8 @@ scnu RTX 4080，无 profiler，和 `86e40fa` 的同一历史负采样策略交�
 
 小图 `tgbl-fixture` 的 YAML 入口（1,200 条事件，DyGMamba K=128、宽 64、两层，batch=8）热身 8 步，计时 24 步，四轮整步耗时中位数 12.17 → 12.55 ms。该窗口没有显示端到端收益。按源节点抽历史交互仍需每节点约 2 KiB 的池，另有一个 64 位计数，使用训练目标集合的均匀随机负采样无需此池。
 
+完整 Reddit（591,723 条边，训练集 389,989 条）用普通 DyGFormer YAML、K=63、patch=2、batch=200，历史池容量 512，边表以 FP32 常驻显存，未启用重放。每轮从训练集的三分之一处开始，空池热身 12 步，计时 96 步。四轮配对吞吐分别提升 0.30%, 0.81%, 1.90%, 0.87%，配对中位数 **+0.84%**。八个窗口的平均训练损失均为 1.2741503，未做完整收敛测试。
+
 复现采样 A/B，先用 `git show 86e40fa:tgengine/pipeline/negatives.py > /tmp/baseline_negatives.py` 导出旧实现，再运行 `scripts/run_mamba.sh -m benchmarks.speed.bench_historical_pool --reference /tmp/baseline_negatives.py`。加上 `--config configs/dygformer/reddit.yaml --set data.root="$DATA_ROOT"` 可测真实训练步。
 
 在全量 tgbl-comment（44,314,507 条事件）上另做只读统计。训练进度 10%、50%、90% 各取连续 64 批，每批 200 个事件，查询源、目标和一个随机负目标，时间条件为严格早于当前事件。下表的“跨步重复”以每步已去重的事件行数之和为分母，再求整个窗口可省去的重复访问。最后一列以全部 38,400 次端点查询为分母，只计批内可匹配到相同节点、相同截止时间的非空额外查询。两种 K 的该计数相同。[原始计数](../benchmarks/results/tgbl-comment-history-overlap-4080.json) · [采集脚本](../benchmarks/speed/profile_history_reuse.py)
