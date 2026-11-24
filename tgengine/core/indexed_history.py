@@ -7,7 +7,7 @@ import numpy as np
 import torch
 from torch.nn.functional import pad
 
-from . import kernels, time_windows
+from . import kernels, row_materialization, time_windows
 from .batch import NeighborData, RawBatch
 from .edge_encoding import decode_features, validate_edge_feature_encoding
 from .host_feature_cache import HostFeatureCache
@@ -347,6 +347,12 @@ class IndexedHistory(TemporalGraph):
             raise ValueError("event_rows must contain int32 or int64 row IDs")
         if nodes.device != self.table[0].device or event_rows.device != nodes.device:
             raise ValueError("queries must be on the indexed history device")
+        fused = row_materialization.try_materialize(
+            self.table, nodes, event_rows, self.edge_feat_dim, self.edge_feature_scale,
+            self.PADDING_ID, include_edge_feat,
+        )
+        if fused is not None:
+            return fused
         mask = event_rows >= 0
         safe = event_rows.long().clamp_min(0)
         timestamps = self.table[2][safe].masked_fill(~mask, 0)
@@ -357,10 +363,13 @@ class IndexedHistory(TemporalGraph):
         width = self.edge_feat_dim if include_edge_feat else 0
         if (nodes.is_cuda and kernels.HAS_TRITON and features.device == nodes.device
                 and 0 < k <= 1024 and not features.requires_grad):
+            fused_scale = self.edge_feature_scale if width and features.dtype == torch.int8 else None
             ids, ts, values, mask = kernels.indexed_recent_features(
-                self._offsets, self.rows, self.table, self.counts, nodes, times, k, width,
+                self._offsets, self.rows, self.table, self.counts, nodes, times, k, width, scale=fused_scale,
             )
-            return NeighborData(ids, ts, decode_features(values, self.edge_feature_scale), mask)
+            if fused_scale is None:
+                values = decode_features(values, self.edge_feature_scale)
+            return NeighborData(ids, ts, values, mask)
         host_features = include_edge_feat and features.device != nodes.device
         if nodes.is_cuda and kernels.HAS_TRITON and k > 0:
             event_rows, ts, mask = kernels.indexed_recent(self._offsets, self.rows, event_time,

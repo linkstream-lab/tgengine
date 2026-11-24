@@ -152,7 +152,8 @@ if HAS_TRITON:
                                  features, out_ids, out_times, out_mask, out_feats, num_nodes,
                                  K: tl.constexpr, BLOCK: tl.constexpr, SRC_STRIDE: tl.constexpr,
                                  DST_STRIDE: tl.constexpr, ROW_STRIDE: tl.constexpr, COL_STRIDE: tl.constexpr,
-                                 WIDTH: tl.constexpr, RAW_WIDTH: tl.constexpr, FEATURE_BLOCK: tl.constexpr):
+                                 WIDTH: tl.constexpr, RAW_WIDTH: tl.constexpr, FEATURE_BLOCK: tl.constexpr,
+                                 SCALE: tl.constexpr):
         row = tl.program_id(0)
         node = tl.load(nodes + row)
         slot, idx, valid = _recent_slots(offsets, times, rows, counts, node, tl.load(cutoffs + row),
@@ -168,6 +169,8 @@ if HAS_TRITON:
             col = tl.arange(0, FEATURE_BLOCK)
             values = tl.load(features + event[:, None] * ROW_STRIDE + col[None, :] * COL_STRIDE,
                              valid[:, None] & (col[None, :] < RAW_WIDTH), other=0)
+            if SCALE is not None:
+                values = values.to(tl.float32) * SCALE
             tl.store(out_feats + out[:, None] * WIDTH + col[None, :], values,
                      (slot[:, None] < K) & (col[None, :] < WIDTH))
 
@@ -177,7 +180,7 @@ if HAS_TRITON:
                                       ROW_STRIDE: tl.constexpr, COL_STRIDE: tl.constexpr,
                                       WIDTH: tl.constexpr, RAW_WIDTH: tl.constexpr,
                                       SLOT_BLOCK: tl.constexpr, FEATURE_BLOCK: tl.constexpr,
-                                      FEATURE_TILES: tl.constexpr):
+                                      FEATURE_TILES: tl.constexpr, SCALE: tl.constexpr):
         tile = tl.program_id(0)
         col_tile = tile % FEATURE_TILES
         slot = (tile // FEATURE_TILES).to(tl.int64) * SLOT_BLOCK + tl.arange(0, SLOT_BLOCK)
@@ -191,6 +194,8 @@ if HAS_TRITON:
             tl.store(out_ids + slot, tl.where(src == node, dst, src), slot < slots)
         values = tl.load(features + event[:, None] * ROW_STRIDE + col[None, :] * COL_STRIDE,
                          valid[:, None] & (col[None, :] < RAW_WIDTH), other=0)
+        if SCALE is not None:
+            values = values.to(tl.float32) * SCALE
         tl.store(out_feats + slot[:, None] * WIDTH + col[None, :], values,
                  (slot[:, None] < slots) & (col[None, :] < WIDTH))
 
@@ -410,16 +415,17 @@ def unpack_int8_host_features(packed, inverse, width, padding, scale):
     return values
 
 
-def indexed_recent_features(offsets, rows, table, counts, nodes, cutoffs, k, width):
+def indexed_recent_features(offsets, rows, table, counts, nodes, cutoffs, k, width, *, scale=None):
     """Gather neighbor IDs, timestamps and feature columns directly from shared event rows."""
     if k * width > 8192:
-        return _indexed_recent_tiled(offsets, rows, table, counts, nodes, cutoffs, k, width)
+        return _indexed_recent_tiled(offsets, rows, table, counts, nodes, cutoffs, k, width, scale)
     src, dst, times, features = table
     shape = (nodes.numel(), k)
     ids = nodes.new_empty(shape, dtype=torch.int32)
     timestamps = times.new_empty(shape)
     mask = nodes.new_empty(shape, dtype=torch.bool)
-    values = features.new_empty((*shape, width), device=nodes.device)
+    dtype = features.dtype if scale is None else torch.float32
+    values = features.new_empty((*shape, width), dtype=dtype, device=nodes.device)
     if ids.numel():
         with torch.cuda.device(nodes.device):
             _indexed_features_kernel[(nodes.numel(),)](
@@ -427,17 +433,18 @@ def indexed_recent_features(offsets, rows, table, counts, nodes, cutoffs, k, wid
                 features, ids, timestamps, mask, values, offsets.numel() - 1, k,
                 triton.next_power_of_2(k), src.stride(0), dst.stride(0),
                 features.stride(0), features.stride(1), width, features.size(1),
-                triton.next_power_of_2(max(1, width)),
+                triton.next_power_of_2(max(1, width)), scale,
             )
     return ids, timestamps, values, mask
 
 
-def _indexed_recent_tiled(offsets, rows, table, counts, nodes, cutoffs, k, width):
+def _indexed_recent_tiled(offsets, rows, table, counts, nodes, cutoffs, k, width, scale):
     """Search indexed history once and write wide features in bounded tiles."""
     src, dst, times, features = table
     event_rows, timestamps, mask = indexed_recent(offsets, rows, times, counts, nodes, cutoffs, k)
     ids = nodes.new_empty(event_rows.shape, dtype=torch.int32)
-    values = features.new_empty((*event_rows.shape, width))
+    dtype = features.dtype if scale is None else torch.float32
+    values = features.new_empty((*event_rows.shape, width), dtype=dtype)
     slot_block = 8
     feature_block = 128
     feature_tiles = triton.cdiv(width, feature_block)
@@ -446,6 +453,6 @@ def _indexed_recent_tiled(offsets, rows, table, counts, nodes, cutoffs, k, width
             _materialize_indexed_features[(triton.cdiv(event_rows.numel(), slot_block) * feature_tiles,)](
                 event_rows, src, dst, nodes.contiguous(), features, ids, values, event_rows.numel(), k,
                 src.stride(0), dst.stride(0), features.stride(0), features.stride(1),
-                width, features.size(1), slot_block, feature_block, feature_tiles,
+                width, features.size(1), slot_block, feature_block, feature_tiles, scale,
             )
     return ids, timestamps, values, mask

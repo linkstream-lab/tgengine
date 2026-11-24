@@ -37,7 +37,7 @@ neighbors = train.neighbors_from_rows(batch.src, rows)
 
 - `counts`, `latest_age` and optional `partner_counts` have shape `[queries, windows]`. Counts cover all incidences in each interval, independently of K. An empty window has count and age zero.
 - `sample_window` returns event-table row indices in chronological order, left-padded with `-1`. Pass `strategy="recent"` for the most recent K, or `"uniform"` to sample up to K incidences without replacement. Row indices refer to the index’s event table, which may reorder input rows when it constructs the splits. The two directed incidences of a self-loop share one event row. Uniform sampling uses a GPU kernel for K up to 1024.
-- `neighbors_from_rows` accepts rows returned by the index. To also gather edge attributes, load the dataset with features and pass `events.edge_feat_dim` as the index width. The index uses its configured placement and INT8 scale when materializing neighbors.
+- `neighbors_from_rows` accepts rows returned by the index. To also gather edge attributes, load the dataset with features and pass `events.edge_feat_dim` as the index width. When INT8 edge attributes are on the GPU, the index decodes them directly into the FP32 output for windowed and ordinary recent-neighbor queries.
 - Custom models can set `GatherSpec(time_windows=(3600, 86400))`. The pipeline returns `batch.pair_window_features` in positive-pair then flattened negative-pair order. The remaining axes are endpoint (source, target), window, and statistic (count, latest age, interactions with the other endpoint). Use `NeighborSpec(for_nodes=())` when only the statistics are needed.
 
 ### Streaming history
@@ -60,6 +60,7 @@ Static declaration of a model's data requirements.
 | `src_neighbors` | `NeighborData` | Source node neighbor data |
 | `dst_neighbors` | `NeighborData` | Destination node neighbor data |
 | `neg_neighbors` | `NeighborData` | Negative node neighbor data |
+| `co_occurrence` | `Tensor (B,)` | With `GatherSpec(co_occurrence=True)`, counts valid source-history slots whose neighbor ID appears in the destination history. Repeated source slots count separately. |
 
 ### `tgengine.NeighborData`
 

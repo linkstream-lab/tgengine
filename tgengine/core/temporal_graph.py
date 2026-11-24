@@ -8,6 +8,7 @@ from torch import Tensor
 
 from .batch import NeighborData, RawBatch
 from . import kernels as _kernels
+from .shared_neighbors import count_shared_neighbors
 from .stream_kernels import append_ring, stream_recent
 from .kernels import (
     cuda_temporal_recent_k, cuda_temporal_recent_2hop, cuda_co_neighbor_count,
@@ -479,17 +480,12 @@ class TemporalGraph:
                 src, dst, times, k,
             )
 
-        # Fallback
         B = src.shape[0]
         all_nbrs = self.recent(torch.cat([src, dst]), torch.cat([times, times]), k, include_edge_feat=False)
-        src_ids = all_nbrs.neighbor_ids[:B]
-        dst_ids = all_nbrs.neighbor_ids[B:]
-        src_mask = all_nbrs.mask[:B]
-        dst_mask = all_nbrs.mask[B:]
-
-        eq = src_ids.unsqueeze(2) == dst_ids.unsqueeze(1)
-        valid = src_mask.unsqueeze(2) & dst_mask.unsqueeze(1)
-        return (eq & valid).any(dim=2).float().sum(dim=1)
+        return count_shared_neighbors(
+            all_nbrs.neighbor_ids[:B], all_nbrs.neighbor_ids[B:],
+            all_nbrs.mask[:B], all_nbrs.mask[B:], use_triton=self._use_triton,
+        )
 
     def reset(self):
         """Reset graph to empty state."""

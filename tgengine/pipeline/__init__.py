@@ -7,6 +7,7 @@ from torch import Tensor
 
 from tgengine.core.batch import NeighborData, PreparedBatch, RawBatch
 from tgengine.core.gather_spec import GatherSpec
+from tgengine.core.shared_neighbors import count_shared_neighbors
 from tgengine.core.temporal_graph import TemporalGraph
 from tgengine.pipeline.negatives import HistoricalNegative, HistoricalNegPool
 
@@ -233,11 +234,7 @@ class DataPipeline:
         return DataPipeline._count_shared(src_nbrs.neighbor_ids, dst_nbrs.neighbor_ids,
                                           src_nbrs.mask, dst_nbrs.mask)
 
-    @staticmethod
-    def _count_shared(src_ids, dst_ids, src_mask, dst_mask):
-        eq = src_ids.unsqueeze(2) == dst_ids.unsqueeze(1)           # (B, k, k)
-        valid = src_mask.unsqueeze(2) & dst_mask.unsqueeze(1)
-        return (eq & valid).any(dim=2).float().sum(dim=1)            # (B,)
+    _count_shared = staticmethod(count_shared_neighbors)
 
 
 # Import after DataPipeline is defined to avoid circular import

@@ -83,7 +83,7 @@ class PreparedBatch:
     neg_src_neighbors: Optional[NeighborData] = None  # neighbors of neg src nodes (random-edge neg)
 
     neg_src: Optional[Tensor] = None  # (B,) negative src node IDs (random-edge neg)
-    co_occurrence: Optional[Tensor] = None  # (B, K) co-neighbor counts or None
+    co_occurrence: Optional[Tensor] = None  # (B,) valid source-history slots matched in the destination history
     memory_emb: Optional[Tensor] = None  # (B, d_mem) for TGN-style models
 
     # task labels (passed through from RawBatch, untouched by pipeline)

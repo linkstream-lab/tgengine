@@ -10,7 +10,7 @@ from torch import Tensor
 
 from tgengine.core.batch import NeighborData
 from tgengine.core.temporal_graph import TemporalGraph
-from tgengine.pipeline.negative_kernels import sample_historical_multi
+from tgengine.pipeline.negative_kernels import sample_historical_multi, try_update_historical
 
 
 def _check_num_negatives(num_negatives: int) -> None:
@@ -56,6 +56,12 @@ class HistoricalNegPool:
           - n > pool_size: with probability pool_size/n, replace a random slot
         This guarantees uniform coverage across ALL historical edges.
         """
+        if src.shape[0] == 0:
+            return
+        if not try_update_historical(src, dst, self._pool, self._count, self.device):
+            self._update_torch(src, dst)
+
+    def _update_torch(self, src: Tensor, dst: Tensor):
         n = src.shape[0]
         if n == 0:
             return

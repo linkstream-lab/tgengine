@@ -343,9 +343,9 @@ def test_one_indexed_query_supplies_feature_columns_and_pair_stats(monkeypatch, 
         queries.append(nodes.numel())
         return recent(nodes, times, k, **kwargs)
 
-    def gather_once(offsets, rows, table, counts, nodes, times, k, width):
+    def gather_once(offsets, rows, table, counts, nodes, times, k, width, **kwargs):
         launches.append((nodes.numel(), k, width))
-        return gather(offsets, rows, table, counts, nodes, times, k, width)
+        return gather(offsets, rows, table, counts, nodes, times, k, width, **kwargs)
 
     monkeypatch.setattr(actual, "recent", recent_once)
     monkeypatch.setattr(kernels, "indexed_recent_features", gather_once)
@@ -392,6 +392,49 @@ def test_tiled_indexed_gather_matches_wide_reference(k, width):
         ref = reference.recent(nodes.cpu(), times.cpu(), k)
         for field in ("neighbor_ids", "timestamps", "edge_feats", "mask"):
             torch.testing.assert_close(getattr(result, field).cpu(), getattr(ref, field), rtol=0, atol=0)
+
+
+@pytest.mark.parametrize(("k", "width"), [(5, 137), (32, 259)])
+@pytest.mark.parametrize("scale", [1., 0.0031, float.fromhex("0x1p-149"), float.fromhex("0x1.fffffep+120")])
+def test_recent_fuses_int8_decode_in_compact_and_tiled_gathers(monkeypatch, k, width, scale):
+    from tgengine.core import kernels
+    from tgengine.core.edge_encoding import decode_features
+    from tgengine.core.gather_spec import GatherSpec, NeighborSpec
+    from tgengine.pipeline import DataPipeline
+
+    if not torch.cuda.is_available() or not kernels.HAS_TRITON:
+        pytest.skip("requires CUDA Triton")
+
+    ds = data()
+    raw_width = width - 2
+    ds.edge_feat = (torch.arange(10 * raw_width).reshape(10, raw_width) % 256 - 128).to(torch.int8)
+    ds.edge_feature_scale = scale
+    _, graph, _ = IndexedHistory.from_dataset(ds, 4, width, "cuda")
+    src, dst, times, features = graph.table
+    strided = features.new_empty((features.size(0), 2 * raw_width))[:, ::2]
+    strided.copy_(features)
+    graph.table = src, dst, times, strided
+    nodes = torch.tensor([0, 1, 4, -1, 6], device="cuda")
+    cutoffs = torch.tensor([2., 8., 10., 10., 10.], device="cuda")
+    gather = kernels.indexed_recent_features
+    scales = []
+
+    def unfused(*args, scale=None):
+        scales.append(scale)
+        ids, ts, values, mask = gather(*args)
+        return ids, ts, decode_features(values, scale), mask
+
+    for include_edge_feat in (True, False):
+        pipeline = DataPipeline(GatherSpec(neighbors=NeighborSpec(k=k, include_edge_feat=include_edge_feat)), graph)
+        with monkeypatch.context() as patch:
+            patch.setattr(kernels, "indexed_recent_features", unfused)
+            expected = pipeline.query_neighbors(nodes, cutoffs)
+        actual = pipeline.query_neighbors(nodes, cutoffs)
+        for field in ("neighbor_ids", "timestamps", "edge_feats", "mask"):
+            torch.testing.assert_close(getattr(actual, field), getattr(expected, field), rtol=0, atol=0)
+        assert actual.edge_feats.dtype == torch.float32
+        assert actual.edge_feats.shape == (nodes.numel(), k, width if include_edge_feat else 0)
+    assert scales == [scale, None]
 
 
 def test_selected_columns(tmp_path):
