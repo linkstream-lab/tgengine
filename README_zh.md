@@ -43,6 +43,10 @@ from tgengine.run import train_from_yaml
 metrics = train_from_yaml("dygformer/uci", overrides=["training.epochs=1"])
 ```
 
+## GPU 执行与验收
+
+强烈推荐在 NVIDIA GPU 上验收训练改动并衡量性能。原生 CUDA 扩展提供四个操作，分别是一跳和两跳最近邻采样、共同邻居计数、逐位置的共现频次。Triton 还覆盖部分采样与特征收集路径。负采样使用 PyTorch 张量操作，Mamba 加速依赖上游扩展。预取和特征放置本身也会影响吞吐。[GPU 验收命令](CONTRIBUTING.md#gpu-acceptance)
+
 ## 边特征放不进显存时怎样训练
 
 时序索引和边特征表可以放在不同设备上。自动放置会先预留训练显存，余量足够时把特征表放进 GPU。表放在主存时，引擎按批读取需要的行，调度器可以把下一批的数据准备和上传与当前批次的 GPU 计算并行。[特征存储、INT8 缩放与 BF16 训练](docs/getting_started.md#large-histories-int8-edge-features-and-bf16)

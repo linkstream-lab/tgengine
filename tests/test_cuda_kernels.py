@@ -4,13 +4,17 @@ import pytest
 import torch
 
 from tgengine.core.temporal_graph import TemporalGraph
-from tgengine.core.kernels import HAS_CUDA_EXT
+from tgengine.core import kernels
 
 
-pytestmark = [
-    pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required"),
-    pytest.mark.skipif(not HAS_CUDA_EXT, reason="CUDA extension not compiled"),
-]
+pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+
+
+@pytest.fixture(scope="module", autouse=True)
+def native_extension():
+    kernels._ensure_cuda_ext()
+    if not kernels.HAS_CUDA_EXT:
+        pytest.skip("CUDA extension unavailable")
 
 
 def _build_graph(num_nodes=100, num_edges=500, d_edge=16, seed=42):

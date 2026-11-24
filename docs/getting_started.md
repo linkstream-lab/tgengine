@@ -4,7 +4,7 @@ This guide walks you through installing TGEngine, running your first experiment,
 
 ## Installation
 
-In a virtual environment, install a [PyTorch build for your hardware](https://pytorch.org/get-started/locally/) and then TGEngine. Training presets ship with the package.
+In a virtual environment, install a [CUDA-enabled PyTorch build for your NVIDIA GPU](https://pytorch.org/get-started/locally/) and then TGEngine. Training presets ship with the package.
 
 ```bash
 python -m pip install git+https://github.com/linkstream-lab/tgengine.git
@@ -12,10 +12,10 @@ tgengine list-configs
 tgengine train dygformer/wikipedia training.epochs=1
 ```
 
-Train on Wikipedia with one of `dygformer`, `freedyg`, `graphmixer` or `tgn`. For example, to run FreeDyG on CPU for one epoch:
+Train on Wikipedia with one of `dygformer`, `freedyg`, `graphmixer` or `tgn`. For example, to run FreeDyG on the GPU for one epoch:
 
 ```bash
-tgengine train freedyg/wikipedia training.device=cpu training.epochs=1 training.eval_strategy=all
+tgengine train freedyg/wikipedia training.device=cuda training.epochs=1 training.eval_strategy=all
 ```
 
 ## Preparing Data

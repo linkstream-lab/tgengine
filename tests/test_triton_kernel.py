@@ -24,6 +24,10 @@ def _build_graph(num_nodes=100, num_edges=500, seed=42):
 class TestTritonKernel:
     """Verify Triton kernel produces identical output to PyTorch path."""
 
+    @pytest.fixture(autouse=True)
+    def select_triton(self, monkeypatch):
+        monkeypatch.setattr(TemporalGraph, "_native_stream_available", lambda self: False)
+
     def test_basic_correctness(self):
         """Triton output matches PyTorch output on a small graph."""
         src, dst, time, feat, num_nodes = _build_graph()

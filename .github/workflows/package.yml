@@ -25,6 +25,7 @@ jobs:
           if-no-files-found: error
 
   install:
+    name: Wheel compatibility (Python ${{ matrix.python }}, ${{ matrix.torch }})
     needs: build
     runs-on: ubuntu-latest
     strategy:

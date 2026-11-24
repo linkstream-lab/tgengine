@@ -100,7 +100,7 @@ def validate_config(config) -> None:
     if config.device.startswith("cuda") and not torch.cuda.is_available():
         raise RuntimeError(
             f"device='{config.device}' but CUDA is not available. "
-            "Use device='cpu' or check your CUDA installation."
+            "Check the visible GPU, NVIDIA driver and CUDA-enabled PyTorch installation."
         )
 
 

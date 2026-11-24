@@ -4,4 +4,4 @@
 
 ## Verification
 
-<!-- Which commands did you run, and what happened? For a performance claim, include the workload, hardware, baseline and warmed timing. For a docs-only change, list the examples or links you checked. -->
+<!-- For training or kernel changes, give the GPU, PyTorch/CUDA versions, command and result. Say if GPU acceptance is pending. For speedups, include the matched baseline, warmed step timing and peak GPU memory. For documentation, list the examples or links you checked. -->

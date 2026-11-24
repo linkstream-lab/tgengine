@@ -15,22 +15,38 @@ Use English in issues, discussions and pull requests so everyone can follow the 
 
 The repository is currently private and uses branches in the main repository for collaboration. Contributors need write access to push a branch. If you have read access, contact an organization owner for access before pushing.
 
-Install a compatible PyTorch build in a virtual environment, then run the following commands with your authenticated Git account.
+Install a CUDA-enabled PyTorch build for your NVIDIA GPU in a virtual environment, then run the following commands with your authenticated Git account.
 
 ```bash
 git clone https://github.com/linkstream-lab/tgengine.git
 cd tgengine
 git switch -c fix/neighbor-padding
 python -m pip install -e '.[dev]'
-python -m pytest -q tests/test_training_entrypoints.py tests/test_edge_feature_encoding.py
 ```
 
-Choose a branch name that describes your change. For a model contribution, start with the [model guide](docs/adding_models.md). When changing sampling or feature handling, include a regression test that covers the affected event order, timestamps or padding. For a speedup, compare warmed training steps on the same hardware, inputs and precision. [Benchmark methodology and profiling commands](docs/performance_report.md)
+Choose a branch name that describes your change. For a model contribution, see the [model guide](docs/adding_models.md).
+
+## GPU acceptance
+
+We strongly recommend validating training and data-pipeline changes on an NVIDIA GPU. Start with a preset that exercises your change. For a first run, DyGFormer on UCI processes real temporal edges and reports validation and test AP in one epoch.
+
+```bash
+python -c "import torch; print(torch.cuda.get_device_name(), torch.__version__, torch.version.cuda)"
+tgengine train dygformer/uci training.device=cuda training.epochs=1 training.result_dir=runs/uci
+```
+
+For changes to native sampling or Triton kernels, install a matching CUDA toolkit, host compiler, Ninja and Triton. Run the kernel comparisons from the checkout. The option below fails the run if CUDA, the native extension or Triton is unavailable.
+
+```bash
+python -m pytest -q --require-gpu-kernels tests/test_cuda_kernels.py tests/test_triton_kernel.py
+```
+
+For a performance claim, compare the same warmed batches on the same GPU with the same precision and feature placement. Report batch size, history length, throughput or milliseconds per step, peak GPU memory and a correctness check. Use unprofiled timings for the comparison. A short Nsight Systems trace can show whether the GPU is waiting for the next batch. [Measurement examples](docs/performance_report.md)
 
 ## Submit your change
 
-1. Run the tests that exercise your change. For a GPU-specific fix, include the GPU model, software versions and the result on that device.
+1. Report which checks you ran. For training changes, include the preset or command, GPU model, PyTorch/CUDA versions and observed result. If GPU validation is pending, say so in the PR.
 2. Check your diff, commit your changes, and run `git push -u origin HEAD`.
 3. Open a pull request against `main`. Describe the change, list the checks you ran, and link any related issue or discussion. A small fix can go straight to a pull request.
 
-The Package workflow builds a wheel from the source distribution, installs it outside the checkout, and runs training-entry-point and data-loading tests. Its CPU jobs cover the minimum supported PyTorch version, the release used in our GPU acceptance run, and the latest stable CPU wheel available for the test interpreter. Maintainers review these results alongside any GPU measurements supplied with the change.
+The hosted Package workflow checks wheel installation, Python/PyTorch compatibility and portable regression tests. Include the GPU acceptance evidence in the pull request so reviewers can assess the training path actually used.

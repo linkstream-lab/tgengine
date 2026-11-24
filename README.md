@@ -43,6 +43,10 @@ from tgengine.run import train_from_yaml
 metrics = train_from_yaml("dygformer/uci", overrides=["training.epochs=1"])
 ```
 
+## GPU execution and validation
+
+We strongly recommend an NVIDIA GPU for training acceptance and performance measurements. The native CUDA extension implements one-hop and two-hop recent-neighbor sampling, shared-neighbor counts, and per-position co-occurrence frequencies. Triton covers additional sampling and feature-gather paths. Negative sampling uses PyTorch tensor operations. Mamba acceleration depends on its upstream extension. Prefetching and feature placement can improve throughput independently of a new kernel. [GPU acceptance commands](CONTRIBUTING.md#gpu-acceptance)
+
 ## Training when edge features exceed GPU memory
 
 The temporal index and edge feature table can live on different devices. With automatic placement, the engine reserves memory for training, then puts the feature table on the GPU if it fits. A host-resident table supplies the rows needed for each batch. The scheduler can overlap preparation and transfer of the next batch with the current GPU step. [Feature storage, INT8 scales, and BF16 training](docs/getting_started.md#large-histories-int8-edge-features-and-bf16)

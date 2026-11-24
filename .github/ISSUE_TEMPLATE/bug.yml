@@ -20,6 +20,6 @@ body:
     id: environment
     attributes:
       label: Environment
-      description: Include the TGEngine version or commit, Python and PyTorch versions, OS, and GPU or CPU model.
+      description: Include the TGEngine version or commit, Python and PyTorch versions, and OS. For GPU workloads, include the GPU model and CUDA version.
     validations:
       required: true
