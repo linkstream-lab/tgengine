@@ -33,7 +33,8 @@ class EventBatches(Sequence):
         src, dst, time, features = self.table
         neg = None if self.negatives is None else self.negatives[self.indices[index]]
         node_feat = self.node_features[src[sl]] if self.node_features is not None else None
-        return RawBatch(src[sl], dst[sl], time[sl], _pad_features(features[sl], self.width),
+        edge_feat = _pad_features(features[sl].to(src.device), self.width)
+        return RawBatch(src[sl], dst[sl], time[sl], edge_feat,
                         neg=neg, node_feat=node_feat)
 
     def with_negatives(self, strategy, graph):
@@ -59,11 +60,13 @@ def _offset_dtype(num_relations):
 
 class IndexedHistory(TemporalGraph):
     @classmethod
-    def from_dataset(cls, ds, batch_size, width, device):
+    def from_dataset(cls, ds, batch_size, width, device, *, edge_feature_device="device"):
         if ds.inductive_edges is not None or ds.node_labels is not None or ds.edge_labels is not None:
             raise ValueError("Indexed history requires contiguous unlabeled event splits")
         if ds.edge_feat is None or width < ds.edge_feat_dim:
             raise ValueError("Indexed history requires edge features and a sufficient output width")
+        if edge_feature_device not in ("cpu", "device"):
+            raise ValueError("edge_feature_device must be 'cpu' or 'device'")
         if not ds.num_edges or bool((ds.time[1:] < ds.time[:-1]).any()):
             raise ValueError("Indexed history requires nonempty chronological events")
         graph = cls(ds.num_nodes, width, device)
@@ -97,7 +100,9 @@ class IndexedHistory(TemporalGraph):
         order = nodes.argsort(kind="stable")
         graph._offsets = torch.from_numpy(offsets).to(device)
         graph.rows = torch.from_numpy(rows[order]).to(device)
-        graph.table = tuple(col.to(device) for col in (ds.src, ds.dst, ds.time, ds.edge_feat))
+        feature_device = "cpu" if edge_feature_device == "cpu" else device
+        topology = tuple(col.to(device) for col in (ds.src, ds.dst, ds.time))
+        graph.table = (*topology, ds.edge_feat.to(feature_device))
         graph._num_edges = ds.num_edges
         graph._frozen = True
         graph.counts = None
@@ -108,6 +113,14 @@ class IndexedHistory(TemporalGraph):
         batches = [EventBatches(graph.table, a, b, batch_size, width, node_features=node_features)
                    for a, b in zip(bounds, bounds[1:])]
         return train, graph, batches
+
+    @property
+    def uses_host_edge_features(self):
+        return self.device.type == "cuda" and self.table[3].device.type == "cpu"
+
+    @property
+    def supports_topology_replay(self):
+        return not self.uses_host_edge_features and super().supports_topology_replay
 
     def _native_stream_available(self):
         return False
@@ -125,6 +138,13 @@ class IndexedHistory(TemporalGraph):
 
     def recent(self, nodes, times, k, *, include_edge_feat=True):
         src, dst, event_time, features = self.table
+        width = self.edge_feat_dim if include_edge_feat else 0
+        if (nodes.is_cuda and kernels.HAS_TRITON and features.device == nodes.device
+                and 0 < k <= 1024 and not features.requires_grad):
+            return NeighborData(*kernels.indexed_recent_features(
+                self._offsets, self.rows, self.table, self.counts, nodes, times, k, width,
+            ))
+        host_features = include_edge_feat and features.device != nodes.device
         if nodes.is_cuda and kernels.HAS_TRITON:
             ids, ts, mask = kernels.indexed_recent(self._offsets, self.rows, event_time, self.counts,
                                                    nodes, times, k)
@@ -147,8 +167,18 @@ class IndexedHistory(TemporalGraph):
             ts = event_time[safe].masked_fill(~mask, 0)
         neighbors = torch.where(src[safe] == nodes[:, None], dst[safe], src[safe])
         neighbors = neighbors.int().masked_fill(~mask, self.PADDING_ID)
-        if include_edge_feat:
+        if host_features:
+            host_rows = safe.reshape(-1).cpu()
+            if features.requires_grad:
+                packed = torch.index_select(features, 0, host_rows)
+            else:
+                packed = torch.empty((host_rows.numel(), features.shape[1]), dtype=features.dtype,
+                                     device="cpu", pin_memory=True)
+                torch.index_select(features, 0, host_rows, out=packed)
+            values = packed.to(nodes.device, non_blocking=True).reshape(*mask.shape, features.shape[1])
+            values = _pad_features(values.masked_fill_(~mask.unsqueeze(-1), 0), self.edge_feat_dim)
+        elif include_edge_feat:
             values = _pad_features(features[safe].masked_fill(~mask.unsqueeze(-1), 0), self.edge_feat_dim)
         else:
-            values = features.new_empty((*mask.shape, 0))
+            values = features.new_empty((*mask.shape, 0), device=nodes.device)
         return NeighborData(neighbors, ts, values, mask)

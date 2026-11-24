@@ -8,7 +8,7 @@ from tgengine.engine import APEval, Engine, TrainConfig
 from tgengine.models.dygmamba import DyGMamba
 from tgengine.pipeline.negatives import RandomNegative
 
-MODES = ("mixed", "full", "empty", "full", "mixed", "full", "mixed", "tail", "full", "empty")
+MODES = ("mixed", "full", "empty", "medium", "full", "medium", "mixed", "tail", "full", "medium", "empty")
 BATCH_SIZE = 32
 TIME_START = 10
 ATOL = 2e-5
@@ -41,6 +41,8 @@ def case_batches():
             normal = (rows + offset) % BATCH_SIZE
             if mode in ("mixed", "tail"):
                 active = (rows + step + role) % 2 == 0
+            elif mode == "medium":
+                active = normal < 26
             else:
                 active = torch.full((n,), mode == "full", device="cuda")
             nodes.append(normal + (~active) * BATCH_SIZE)
@@ -148,7 +150,7 @@ def test_skip_empty_history_replay_preserves_training_and_adam_state(k):
     expected_scores, expected_losses, expected_paths = expected_trace
     actual_scores, actual_losses, actual_paths = actual_trace
     assert set(expected_rows) == {3 * BATCH_SIZE, 3 * (BATCH_SIZE - 3)}
-    assert set(actual_rows) == {88, 3 * BATCH_SIZE, 3 * (BATCH_SIZE - 3)}
+    assert set(actual_rows) == {72, 88, 3 * BATCH_SIZE, 3 * (BATCH_SIZE - 3)}
     for step, (actual_sample, expected_sample) in enumerate(zip(actual_samples, expected_samples, strict=True)):
         assert_close(actual_sample, expected_sample, f"negative sampler step {step}", exact=True)
     for name in expected_scores:

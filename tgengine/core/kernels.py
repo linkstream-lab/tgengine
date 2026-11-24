@@ -84,12 +84,8 @@ except ImportError:
 if HAS_TRITON:
 
     @triton.jit
-    def _temporal_recent_k_kernel(offsets, times, ids, nodes, query_times, out_ids, out_times,
-                                  out_mask, out_idx, num_nodes, K: tl.constexpr, BLOCK: tl.constexpr,
-                                  WITH_FEATURES: tl.constexpr, counts=None, INDEXED: tl.constexpr = False):
-        row = tl.program_id(0)
-        node = tl.load(nodes + row)
-        query_time = tl.load(query_times + row)
+    def _recent_slots(offsets, times, ids, counts, node, query_time, num_nodes,
+                      K: tl.constexpr, BLOCK: tl.constexpr, INDEXED: tl.constexpr):
         has_row = (node >= 0) & (node < num_nodes)
         start = tl.load(offsets + node, mask=has_row, other=0)
         lo = start
@@ -106,14 +102,70 @@ if HAS_TRITON:
         slot = tl.arange(0, BLOCK)
         idx = lo.to(tl.int64) - K + slot
         valid = (slot < K) & (idx >= start)
-        out = row * K + slot
-        neighbor = tl.load(ids + idx, valid, other=-1)
-        tl.store(out_ids + out, neighbor, slot < K)
-        time_idx = neighbor if INDEXED else idx
+        return slot, idx, valid
+
+    @triton.jit
+    def _temporal_recent_k_kernel(offsets, times, ids, nodes, query_times, out_ids, out_times,
+                                  out_mask, out_idx, num_nodes, K: tl.constexpr, BLOCK: tl.constexpr,
+                                  WITH_FEATURES: tl.constexpr, counts=None, INDEXED: tl.constexpr = False):
+        row = tl.program_id(0)
+        slot, idx, valid = _recent_slots(offsets, times, ids, counts, tl.load(nodes + row),
+                                         tl.load(query_times + row), num_nodes, K, BLOCK, INDEXED)
+        out = row.to(tl.int64) * K + slot
+        entry = tl.load(ids + idx, valid, other=-1)
+        time_idx = entry if INDEXED else idx
+        tl.store(out_ids + out, entry, slot < K)
         tl.store(out_times + out, tl.load(times + time_idx, valid, other=0.0), slot < K)
         tl.store(out_mask + out, valid, slot < K)
         if WITH_FEATURES:
             tl.store(out_idx + out, tl.where(valid, idx, 0), slot < K)
+
+    @triton.jit
+    def _indexed_features_kernel(offsets, times, rows, counts, nodes, cutoffs, event_src, event_dst,
+                                 features, out_ids, out_times, out_mask, out_feats, num_nodes,
+                                 K: tl.constexpr, BLOCK: tl.constexpr, SRC_STRIDE: tl.constexpr,
+                                 DST_STRIDE: tl.constexpr, ROW_STRIDE: tl.constexpr, COL_STRIDE: tl.constexpr,
+                                 WIDTH: tl.constexpr, RAW_WIDTH: tl.constexpr, FEATURE_BLOCK: tl.constexpr):
+        row = tl.program_id(0)
+        node = tl.load(nodes + row)
+        slot, idx, valid = _recent_slots(offsets, times, rows, counts, node, tl.load(cutoffs + row),
+                                         num_nodes, K, BLOCK, True)
+        event = tl.load(rows + idx, valid, other=0).to(tl.int64)
+        src = tl.load(event_src + event * SRC_STRIDE, valid, other=-1)
+        dst = tl.load(event_dst + event * DST_STRIDE, valid, other=-1)
+        out = row.to(tl.int64) * K + slot
+        tl.store(out_ids + out, tl.where(src == node, dst, src), slot < K)
+        tl.store(out_times + out, tl.load(times + event, valid, other=0.0), slot < K)
+        tl.store(out_mask + out, valid, slot < K)
+        if WIDTH:
+            col = tl.arange(0, FEATURE_BLOCK)
+            values = tl.load(features + event[:, None] * ROW_STRIDE + col[None, :] * COL_STRIDE,
+                             valid[:, None] & (col[None, :] < RAW_WIDTH), other=0)
+            tl.store(out_feats + out[:, None] * WIDTH + col[None, :], values,
+                     (slot[:, None] < K) & (col[None, :] < WIDTH))
+
+    @triton.jit
+    def _materialize_indexed_features(rows, event_src, event_dst, nodes, features, out_ids, out_feats,
+                                      slots, K, SRC_STRIDE: tl.constexpr, DST_STRIDE: tl.constexpr,
+                                      ROW_STRIDE: tl.constexpr, COL_STRIDE: tl.constexpr,
+                                      WIDTH: tl.constexpr, RAW_WIDTH: tl.constexpr,
+                                      SLOT_BLOCK: tl.constexpr, FEATURE_BLOCK: tl.constexpr,
+                                      FEATURE_TILES: tl.constexpr):
+        tile = tl.program_id(0)
+        col_tile = tile % FEATURE_TILES
+        slot = (tile // FEATURE_TILES).to(tl.int64) * SLOT_BLOCK + tl.arange(0, SLOT_BLOCK)
+        col = col_tile * FEATURE_BLOCK + tl.arange(0, FEATURE_BLOCK)
+        event = tl.load(rows + slot, slot < slots, other=-1).to(tl.int64)
+        valid = event >= 0
+        if col_tile == 0:
+            node = tl.load(nodes + slot // K, slot < slots, other=-1)
+            src = tl.load(event_src + event * SRC_STRIDE, valid, other=-1)
+            dst = tl.load(event_dst + event * DST_STRIDE, valid, other=-1)
+            tl.store(out_ids + slot, tl.where(src == node, dst, src), slot < slots)
+        values = tl.load(features + event[:, None] * ROW_STRIDE + col[None, :] * COL_STRIDE,
+                         valid[:, None] & (col[None, :] < RAW_WIDTH), other=0)
+        tl.store(out_feats + slot[:, None] * WIDTH + col[None, :], values,
+                 (slot[:, None] < slots) & (col[None, :] < WIDTH))
 
 
 # ============================================================================
@@ -305,3 +357,44 @@ def indexed_recent(offsets, rows, times, counts, nodes, cutoffs, k):
                 counts, True,
             )
     return ids, timestamps, mask
+
+
+def indexed_recent_features(offsets, rows, table, counts, nodes, cutoffs, k, width):
+    """Gather neighbor IDs, timestamps and feature columns directly from shared event rows."""
+    if k * width > 8192:
+        return _indexed_recent_tiled(offsets, rows, table, counts, nodes, cutoffs, k, width)
+    src, dst, times, features = table
+    shape = (nodes.numel(), k)
+    ids = nodes.new_empty(shape, dtype=torch.int32)
+    timestamps = times.new_empty(shape)
+    mask = nodes.new_empty(shape, dtype=torch.bool)
+    values = features.new_empty((*shape, width), device=nodes.device)
+    if ids.numel():
+        with torch.cuda.device(nodes.device):
+            _indexed_features_kernel[(nodes.numel(),)](
+                offsets, times, rows, counts, nodes.contiguous(), cutoffs.contiguous(), src, dst,
+                features, ids, timestamps, mask, values, offsets.numel() - 1, k,
+                triton.next_power_of_2(k), src.stride(0), dst.stride(0),
+                features.stride(0), features.stride(1), width, features.size(1),
+                triton.next_power_of_2(max(1, width)),
+            )
+    return ids, timestamps, values, mask
+
+
+def _indexed_recent_tiled(offsets, rows, table, counts, nodes, cutoffs, k, width):
+    """Search indexed history once and write wide features in bounded tiles."""
+    src, dst, times, features = table
+    event_rows, timestamps, mask = indexed_recent(offsets, rows, times, counts, nodes, cutoffs, k)
+    ids = nodes.new_empty(event_rows.shape, dtype=torch.int32)
+    values = features.new_empty((*event_rows.shape, width))
+    slot_block = 8
+    feature_block = 128
+    feature_tiles = triton.cdiv(width, feature_block)
+    if event_rows.numel():
+        with torch.cuda.device(nodes.device):
+            _materialize_indexed_features[(triton.cdiv(event_rows.numel(), slot_block) * feature_tiles,)](
+                event_rows, src, dst, nodes.contiguous(), features, ids, values, event_rows.numel(), k,
+                src.stride(0), dst.stride(0), features.stride(0), features.stride(1),
+                width, features.size(1), slot_block, feature_block, feature_tiles,
+            )
+    return ids, timestamps, values, mask

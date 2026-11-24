@@ -8,7 +8,7 @@ from tgengine.core.indexed_history import IndexedHistory, _offset_dtype
 from tgengine.core.temporal_graph import TemporalGraph
 from tgengine.engine import Engine, TrainConfig, APEval
 from tgengine.models.dygmamba import DyGMamba
-from tgengine.pipeline.negatives import RandomNegative
+from tgengine.pipeline.negatives import HistoricalNegative, RandomNegative
 
 
 def data():
@@ -24,13 +24,22 @@ def test_indexed_offsets_include_the_csr_end():
     assert _offset_dtype(2 * (max_edges + 1)) == np.int64
 
 
-@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(
-    not torch.cuda.is_available(), reason="CUDA unavailable"))])
-def test_indexed_views_match_histories_and_features(device):
+@pytest.mark.parametrize(("device", "edge_device"), [
+    ("cpu", "device"),
+    pytest.param("cuda", "device", marks=pytest.mark.skipif(
+        not torch.cuda.is_available(), reason="CUDA unavailable")),
+    pytest.param("cuda", "cpu", marks=pytest.mark.skipif(
+        not torch.cuda.is_available(), reason="CUDA unavailable")),
+])
+def test_indexed_views_match_histories_and_features(device, edge_device):
     ds = data()
-    train, full, batches = IndexedHistory.from_dataset(ds, 4, 5, device)
+    train, full, batches = IndexedHistory.from_dataset(ds, 4, 5, device, edge_feature_device=edge_device)
     assert train.table is full.table and train.rows.data_ptr() == full.rows.data_ptr()
     assert train._offsets.dtype == full._offsets.dtype == train.counts.dtype == torch.int32
+    assert all(t.device.type == device for t in (*train.table[:3], train._offsets, train.rows, train.counts))
+    if edge_device == "cpu":
+        assert train.table[3] is ds.edge_feat
+        assert not train.supports_topology_replay
     for actual, splits in [(train, batches[:1]), (full, batches)]:
         ref = TemporalGraph(6, 5, device)
         ref.preload([b for group in splits for b in group])
@@ -46,6 +55,127 @@ def test_indexed_views_match_histories_and_features(device):
     assert neg.with_negatives(None, full) is neg
     torch.testing.assert_close(neg[0].neg, neg[:1][0].neg)
     torch.testing.assert_close(batches[0][0].edge_feat, pad(ds.edge_feat[:4], (0, 3)).to(device))
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA unavailable")
+@pytest.mark.parametrize("sampler", [RandomNegative, HistoricalNegative])
+def test_host_features_train_and_evaluate_with_async_pipeline(sampler):
+    from tgengine.models.graphmixer import GraphMixer
+
+    ds = data()
+    results = []
+    for edge_device, async_pipeline in [("device", False), ("cpu", False), ("cpu", True)]:
+        torch.manual_seed(104)
+        graph, full, batches = IndexedHistory.from_dataset(ds, 2, 5, "cuda", edge_feature_device=edge_device)
+        model = GraphMixer(d_model=8, d_edge=5, d_time=8, K=3, dropout=0.25)
+        neg = sampler(6, pool_size=8) if sampler is HistoricalNegative else sampler(6)
+        engine = Engine(model, graph, *batches, neg, APEval(),
+                        TrainConfig(device="cuda", batch_size=2, async_pipeline=async_pipeline, seed=104),
+                        preloaded_eval_graph=full)
+        draws = []
+        with model.register_forward_pre_hook(lambda _model, args: draws.append(args[0].neg.clone())):
+            loss = engine._train_epoch()
+        cuda_rng = torch.cuda.get_rng_state()
+        history = (neg._pool._pool, neg._pool._count) if sampler is HistoricalNegative else ()
+        tensors = (cuda_rng, *draws, *history, *model.parameters(), *(p.grad for p in model.parameters()))
+        results.append((loss, engine._evaluate(engine.val_batches), tensors))
+    expected_loss, expected_metrics, expected_tensors = results[0]
+    for loss, metrics, tensors in results[1:]:
+        assert loss == pytest.approx(expected_loss)
+        assert metrics == expected_metrics
+        for actual, expected in zip(tensors, expected_tensors, strict=True):
+            torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA unavailable")
+def test_host_lookup_preserves_feature_gradients():
+    gradients = []
+    for device in ("cpu", "cuda"):
+        ds = data()
+        ds.edge_feat.requires_grad_()
+        graph, _, _ = IndexedHistory.from_dataset(ds, 4, 5, device, edge_feature_device="cpu")
+        nodes = torch.tensor([0, 1, 0, -1, 6], device=device)
+        times = torch.tensor([2., 8., 8., 8., 8.], device=device)
+        graph.recent(nodes, times, 7).edge_feats.sum().backward()
+        gradients.append(ds.edge_feat.grad)
+    assert gradients[0].sum() > 0
+    torch.testing.assert_close(*gradients, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("model_name", ["dygmamba", "graphmixer"])
+@pytest.mark.parametrize("width", [3, 8])
+def test_one_indexed_query_supplies_feature_columns_and_pair_stats(monkeypatch, model_name, width):
+    from tgengine.core import kernels
+    from tgengine.core.batch import RawBatch
+    from tgengine.models.graphmixer import GraphMixer
+    from tgengine.nn.temporal_features import recent_pair_features
+    from tgengine.pipeline import DataPipeline
+
+    if not torch.cuda.is_available() or not kernels.HAS_TRITON:
+        pytest.skip("requires CUDA Triton")
+
+    ds = data()
+    ds.edge_feat = torch.arange(60, dtype=torch.float32).reshape(10, 6)[:, ::2]
+    _, actual, _ = IndexedHistory.from_dataset(ds, 4, width, "cuda")
+    _, expected, _ = IndexedHistory.from_dataset(ds, 4, width, "cpu")
+    queries = []
+    launches = []
+    recent = actual.recent
+    gather = kernels.indexed_recent_features
+
+    def recent_once(nodes, times, k, **kwargs):
+        queries.append(nodes.numel())
+        return recent(nodes, times, k, **kwargs)
+
+    def gather_once(offsets, rows, table, counts, nodes, times, k, width):
+        launches.append((nodes.numel(), k, width))
+        return gather(offsets, rows, table, counts, nodes, times, k, width)
+
+    monkeypatch.setattr(actual, "recent", recent_once)
+    monkeypatch.setattr(kernels, "indexed_recent_features", gather_once)
+    model_cls = {"dygmamba": DyGMamba, "graphmixer": GraphMixer}[model_name]
+    spec = model_cls(d_model=8, d_edge=width, K=5).gather_spec
+
+    def prepare(graph, device):
+        nodes = torch.tensor([0, 1, 5, 2, 4], device=device)
+        raw = RawBatch(nodes, nodes.roll(1), torch.tensor([2., 5., 12., 2.5, 10.], device=device),
+                       neg=nodes.roll(2))
+        batch = DataPipeline(spec, graph).prepare(raw)
+        pos_stats = recent_pair_features(batch.src, batch.dst, batch.time, batch.src_neighbors, batch.dst_neighbors)
+        neg_stats = recent_pair_features(batch.src, batch.neg, batch.time, batch.src_neighbors, batch.neg_neighbors)
+        return batch, pos_stats, neg_stats
+
+    batch, *stats = prepare(actual, "cuda")
+    ref, *ref_stats = prepare(expected, "cpu")
+    assert queries == [15]
+    assert launches == [(15, 5, width)]
+    for got, want in zip(stats, ref_stats):
+        torch.testing.assert_close(got.cpu(), want, rtol=0, atol=0)
+    for endpoint in ("src_neighbors", "dst_neighbors", "neg_neighbors"):
+        for field in ("neighbor_ids", "timestamps", "edge_feats", "mask"):
+            got = getattr(getattr(batch, endpoint), field)
+            want = getattr(getattr(ref, endpoint), field)
+            torch.testing.assert_close(got.cpu(), want, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize(("k", "width"), [(129, 172), (255, 259)])
+def test_tiled_indexed_gather_matches_wide_reference(k, width):
+    from tgengine.core import kernels
+
+    if not torch.cuda.is_available() or not kernels.HAS_TRITON:
+        pytest.skip("requires CUDA Triton")
+
+    ds = data()
+    ds.edge_feat = torch.arange(10 * 344, dtype=torch.float32).reshape(10, 344)[:, ::2]
+    train, full, _ = IndexedHistory.from_dataset(ds, 4, width, "cuda")
+    nodes = torch.tensor([0, 1, 4, -1, 6], device="cuda")
+    times = torch.tensor([2., 8., 10., 10., 10.], device="cuda")
+    ref_train, ref_full, _ = IndexedHistory.from_dataset(ds, 4, width, "cpu")
+    for graph, reference in [(train, ref_train), (full, ref_full)]:
+        result = graph.recent(nodes, times, k)
+        ref = reference.recent(nodes.cpu(), times.cpu(), k)
+        for field in ("neighbor_ids", "timestamps", "edge_feats", "mask"):
+            torch.testing.assert_close(getattr(result, field).cpu(), getattr(ref, field), rtol=0, atol=0)
 
 
 def test_selected_columns(tmp_path):

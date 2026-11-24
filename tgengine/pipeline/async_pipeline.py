@@ -78,7 +78,7 @@ class AsyncDataPipeline:
         self._pipeline = DataPipeline(spec, graph)
         self._neg_strat = neg_strat
         self._graph = graph
-        self._prefetch_stream = torch.cuda.Stream()
+        self._prefetch_stream = torch.cuda.Stream(device=graph.device if graph.device.type == "cuda" else None)
         self._thread: Optional[threading.Thread] = None
         self._result: Optional[tuple[RawBatch, PreparedBatch]] = None
         self._exc: Optional[BaseException] = None
@@ -96,19 +96,26 @@ class AsyncDataPipeline:
 
         Must be called AFTER graph.advance() for the current batch.
         """
-        # Ensure prefetch stream sees all pending work on the main stream
-        # (including advance() that was just called).
-        self._prefetch_stream.wait_stream(torch.cuda.current_stream())
+        self._start_prefetch(lambda: raw_batch, wait_for_main=True)
+
+    def start_batch_prefetch(self, batches, index, *, wait_for_main):
+        """Load and prepare a batch on the worker, optionally waiting for pending main-stream writes."""
+        self._start_prefetch(lambda: batches[index], wait_for_main=wait_for_main)
+
+    def _start_prefetch(self, load_batch, *, wait_for_main):
+        if wait_for_main:
+            self._prefetch_stream.wait_stream(torch.cuda.current_stream(self._prefetch_stream.device))
         self._result = None
         self._exc = None
 
-        prefetch_stream = self._prefetch_stream  # local ref for thread closure
+        prefetch_stream = self._prefetch_stream
         neg_strat = self._neg_strat
         pipeline = self._pipeline
 
         def _fetch():
             try:
                 with torch.cuda.stream(prefetch_stream):
+                    raw_batch = load_batch()
                     neg = neg_strat.sample(
                         raw_batch.src, raw_batch.dst, raw_batch.time, pipeline.graph,
                         raw_batch.edge_indices,
@@ -122,6 +129,14 @@ class AsyncDataPipeline:
         self._thread = threading.Thread(target=_fetch, daemon=True)
         self._thread.start()
 
+    def finish_prefetch(self):
+        if self._thread is not None:
+            self._thread.join()
+            self._thread = None
+            torch.cuda.current_stream(self._prefetch_stream.device).wait_stream(self._prefetch_stream)
+        self._result = None
+        self._exc = None
+
     def get(self) -> tuple[RawBatch, PreparedBatch]:
         """Block until prefetch is done; return (raw_batch_with_neg, prepared_batch).
 
@@ -132,15 +147,13 @@ class AsyncDataPipeline:
             self._thread.join()
             self._thread = None
 
+        stream = torch.cuda.current_stream(self._prefetch_stream.device)
+        stream.wait_stream(self._prefetch_stream)
         if self._exc is not None:
             raise self._exc
 
-        # Main stream waits for any remaining prefetch-stream GPU work.
-        torch.cuda.current_stream().wait_stream(self._prefetch_stream)
-
         raw, prepared = self._result
         self._result = None
-        stream = torch.cuda.current_stream()
         _record_stream(raw, stream)
         _record_stream(prepared, stream)
         return raw, prepared

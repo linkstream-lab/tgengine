@@ -111,7 +111,7 @@ def train_from_config(cfg: dict) -> dict[str, float]:
         if not isinstance(options, dict):
             raise ValueError(f"{section} must be a mapping")
     data_cfg = cfg.get("data", {})
-    _check_keys("data", data_cfg, {"root", "dataset", "edge_columns", "compact_edge_features"})
+    _check_keys("data", data_cfg, {"root", "dataset", "edge_columns", "compact_edge_features", "edge_feature_device"})
     if not data_cfg.get("dataset"):
         raise ValueError("Missing data.dataset")
 
@@ -124,6 +124,9 @@ def train_from_config(cfg: dict) -> dict[str, float]:
     if "K" in model_cfg and (type(model_cfg["K"]) is not int or model_cfg["K"] < 1):
         raise ValueError("model.K must be a positive integer")
     columns = data_cfg.get("edge_columns")
+    feature_device = data_cfg.get("edge_feature_device", "device")
+    if feature_device not in ("device", "cpu"):
+        raise ValueError("data.edge_feature_device must be 'device' or 'cpu'")
     compact = data_cfg.get("compact_edge_features", False)
     if type(compact) is not bool:
         raise ValueError("data.compact_edge_features must be a boolean")
@@ -156,9 +159,9 @@ def train_from_config(cfg: dict) -> dict[str, float]:
         torch.cuda.synchronize(device)
         torch.cuda.reset_peak_memory_stats(device)
     start = perf_counter()
-    options = {}
+    options = {"load_eval_negatives": "eval" not in cfg or eval_name == "mrr"}
     if columns is not None:
-        options.update(edge_columns=columns, load_eval_negatives="eval" not in cfg or eval_name == "mrr")
+        options["edge_columns"] = columns
     ds = load_dataset(data_cfg["dataset"], data_cfg.get("root", "."), load_features=cls.uses_raw_features, **options)
     width = ds.edge_feat_dim if columns is None else max(PAD_FEAT_DIM, ds.edge_feat_dim)
     if columns is not None and cls.supports_compact_edge_features:
@@ -192,18 +195,21 @@ def train_from_config(cfg: dict) -> dict[str, float]:
         model.compact_edge_width = ds.edge_feat_dim
     k = model.gather_spec.neighbors.k
     print(f"Model: {name}, K={k}, parameters={sum(p.numel() for p in model.parameters()):,}")
-    warning = check_gpu_memory(ds.num_nodes, k, ds.edge_feat_dim, device)
-    if warning and columns is None:
-        print(warning)
-
     eval_graph = None
-    if columns is None:
+    if columns is None and "edge_feature_device" not in data_cfg:
+        warning = check_gpu_memory(ds.num_nodes, k, ds.edge_feat_dim, device)
+        if warning:
+            print(warning)
         graph = TemporalGraph(ds.num_nodes, edge_feat_dim=ds.edge_feat_dim, device=device)
         batches = [ds.get_batches(split, batch_size, device) for split in ("train", "val", "test")]
     else:
         from tgengine.core.indexed_history import IndexedHistory
         graph_width = ds.edge_feat_dim if compact else width
-        graph, eval_graph, batches = IndexedHistory.from_dataset(ds, batch_size, graph_width, device)
+        graph, eval_graph, batches = IndexedHistory.from_dataset(
+            ds, batch_size, graph_width, device, edge_feature_device=feature_device,
+        )
+        if using_cuda and feature_device == "cpu" and config.replay_batches:
+            print("Host-backed edge features use eager training for CPU row lookup.")
     neg_strategy = _build_neg_strategy(neg_cfg, dataset_info, device)
     eval_protocol = _build_eval_protocol(eval_cfg, dataset_info, device)
 

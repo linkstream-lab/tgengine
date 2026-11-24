@@ -108,3 +108,28 @@ def test_yaml_supplies_node_features(name, dataset, monkeypatch):
 
     monkeypatch.setattr(Engine, "train", check)
     train_from_config(cfg)
+
+
+@pytest.mark.parametrize("placement", ["cpu", "device"])
+def test_edge_feature_placement_without_column_selection(dataset, monkeypatch, placement):
+    from tgengine.core.indexed_history import IndexedHistory
+
+    dataset.inductive_edges = None
+    cfg = {"model": {"name": "graphmixer", "K": 2},
+           "data": {"dataset": "custom", "edge_feature_device": placement},
+           "training": {"device": "cpu"}}
+
+    def check(engine):
+        assert isinstance(engine.graph, IndexedHistory)
+        assert engine.graph.table is engine._eval_graph.table
+        torch.testing.assert_close(engine.val_batches[0].edge_feat, dataset.edge_feat[1:2])
+        return {}
+
+    monkeypatch.setattr(Engine, "train", check)
+    train_from_config(cfg)
+
+
+def test_invalid_edge_feature_device():
+    cfg = {"model": {"name": "dygmamba"}, "data": {"dataset": "custom", "edge_feature_device": "disk"}}
+    with pytest.raises(ValueError, match="data.edge_feature_device"):
+        train_from_config(cfg)

@@ -30,9 +30,9 @@ def _sample(engine, raw):
 def _compaction_batches(engine, batches):
     batch_size = engine.config.batch_size
     rows = 3 * batch_size
-    # One aligned compact shape bounds capture memory when the number of nonempty rows changes.
-    capacity = 8 * ceil(rows * 0.9 / 8)
-    if not 0 < capacity < rows:
+    aligned = {8 * ceil(rows * fraction / 8) for fraction in (0.75, 0.9)}
+    capacities = sorted(capacity for capacity in aligned if 0 < capacity < rows)
+    if not capacities:
         for raw in batches:
             yield _sample(engine, raw), None
         return
@@ -48,13 +48,13 @@ def _compaction_batches(engine, batches):
             nodes = torch.stack([torch.cat((raw.src, raw.dst, raw.neg)) for _, raw in full])
             times = torch.stack([raw.time.repeat(3) for _, raw in full])
             live = engine.graph.has_history(nodes, times)
-            selection = live.to(torch.int32).argsort(dim=1, descending=True, stable=True)[:, :capacity]
+            selection = live.to(torch.int32).argsort(dim=1, descending=True, stable=True)
             counts = live.sum(dim=1).tolist()
-            selected = {
-                index: indices
-                for (index, _), count, indices in zip(full, counts, selection.unbind(), strict=True)
-                if count <= capacity
-            }
+            for (index, _), count, indices in zip(full, counts, selection.unbind(), strict=True):
+                for capacity in capacities:
+                    if count <= capacity:
+                        selected[index] = indices[:capacity]
+                        break
         for index, raw in enumerate(group):
             yield raw, selected.get(index)
 
@@ -89,7 +89,7 @@ def train_epoch_replay(engine, batches: list[RawBatch]) -> float:
     device = engine.graph.device
     compact = engine._skip_empty_histories and not _has_execution_hooks(engine)
     parameters = tuple(engine.model.parameters()) if compact else ()
-    routes: dict[bool, _ReplayRoute] = {}
+    routes: dict[int | None, _ReplayRoute] = {}
     active = None
 
     def train_batch(raw, selection=None):
@@ -109,7 +109,7 @@ def train_epoch_replay(engine, batches: list[RawBatch]) -> float:
             else ((_sample(engine, raw), None) for raw in batches)
         )
         for raw, selection in routed_batches:
-            key = selection is not None
+            key = selection.numel() if selection is not None else None
             route = routes.get(key)
             tensors = {k: t for k, t in vars(raw).items() if t is not None}
             signature = {k: (t.shape, t.dtype, t.device) for k, t in tensors.items()}
@@ -120,7 +120,7 @@ def train_epoch_replay(engine, batches: list[RawBatch]) -> float:
             elif route is None:
                 static = replace(raw, **{k: t.clone() for k, t in tensors.items()})
                 route = routes[key] = _ReplayRoute(
-                    static, signature, selection.clone() if key else None,
+                    static, signature, selection.clone() if selection is not None else None,
                 )
                 stream.wait_stream(main)
                 with torch.cuda.stream(stream):

@@ -5,6 +5,7 @@ import json
 import math
 import os
 import time as time_module
+from itertools import repeat
 from typing import Dict, List, Optional, Tuple, Union
 
 import torch
@@ -12,11 +13,12 @@ import torch.nn as nn
 from tqdm import tqdm
 
 from tgengine.core.batch import RawBatch
+from tgengine.core.indexed_history import EventBatches, IndexedHistory
 from tgengine.core.temporal_graph import TemporalGraph
 from tgengine.models.base import EmbeddingBundle, ModelOutput, TemporalModel
 from tgengine.pipeline import DataPipeline
 from tgengine.pipeline.async_pipeline import AsyncDataPipeline
-from tgengine.pipeline.negatives import NegativeStrategy
+from tgengine.pipeline.negatives import NegativeStrategy, RandomNegative
 from tgengine.tasks.base import TaskHead
 from tgengine.utils.logging import TrainLogger, validate_config
 
@@ -169,9 +171,6 @@ class Engine:
         )
         self._skip_empty_histories = False
         if config.skip_empty_histories and self._replay_batches and model.supports_empty_history_compaction:
-            from tgengine.core.indexed_history import IndexedHistory
-            from tgengine.pipeline.negatives import RandomNegative
-
             self._skip_empty_histories = (
                 torch.device(config.device).type == "cuda" and graph.device.type == "cuda"
                 and type(graph) is IndexedHistory and graph.counts is not None and graph._frozen
@@ -613,7 +612,14 @@ class Engine:
             head.train()
         total_loss = 0.0
 
-        if self.async_pipeline is not None:
+        host_prefetch = (
+            self.async_pipeline is not None
+            and isinstance(self.graph, IndexedHistory)
+            and self.graph.uses_host_edge_features
+        )
+        if host_prefetch:
+            total_loss = self._train_epoch_sync(self.async_pipeline)
+        elif self.async_pipeline is not None:
             total_loss = self._train_epoch_async()
         elif self._replay_batches and self.graph.supports_topology_replay:
             from .replay import train_epoch_replay
@@ -642,32 +648,47 @@ class Engine:
         if self.scheduler is not None:
             self.scheduler.step()
 
-    def _train_epoch_sync(self) -> float:
+    def _train_epoch_sync(self, prefetch: Optional[AsyncDataPipeline] = None) -> float:
         total_loss = 0.0
         amp_enabled = self.config.use_amp
         batches = self._sharded_batches()
-        iterator = tqdm(batches, desc="Training") if self._rank == 0 else batches
-        for step_idx, raw_batch in enumerate(iterator):
-            neg = self.neg_strategy.sample(
-                raw_batch.src, raw_batch.dst, raw_batch.time, self.graph,
-                raw_batch.edge_indices,
-            )
-            raw_batch.neg = neg
-            prepared = self.pipeline.prepare(raw_batch)
-            self.optimizer.zero_grad()
-            with torch.amp.autocast("cuda", enabled=amp_enabled):
-                output = self._step(prepared)
-                # Add loss from independent-batch heads (if any)
-                if self._use_tasks:
-                    indep_loss = self._step_independent_heads(step_idx)
-                    total_step_loss = output.loss + indep_loss
+        iterator = batches if prefetch is None else repeat(None, len(batches))
+        if self._rank == 0:
+            iterator = tqdm(iterator, total=len(batches), desc="Training")
+        wait_for_main = not (type(self.neg_strategy) is RandomNegative and isinstance(batches, EventBatches))
+        if prefetch is not None and batches:
+            prefetch.start_batch_prefetch(batches, 0, wait_for_main=True)
+        try:
+            for step_idx, raw_batch in enumerate(iterator):
+                if prefetch is None:
+                    raw_batch.neg = self.neg_strategy.sample(
+                        raw_batch.src, raw_batch.dst, raw_batch.time, self.graph, raw_batch.edge_indices,
+                    )
+                    prepared = self.pipeline.prepare(raw_batch)
                 else:
-                    total_step_loss = output.loss
-            self._backward_step(total_step_loss)
-            total_loss += total_step_loss.item()
-            self._raw_model.evolve(raw_batch.src, raw_batch.dst, raw_batch.time, raw_batch.edge_feat)
-            if hasattr(self.neg_strategy, "update"):
-                self.neg_strategy.update(raw_batch.src, raw_batch.dst)
+                    raw_batch, prepared = prefetch.get()
+                self.optimizer.zero_grad()
+                with torch.amp.autocast("cuda", enabled=amp_enabled):
+                    output = self._step(prepared)
+                    if self._use_tasks:
+                        indep_loss = self._step_independent_heads(step_idx)
+                        total_step_loss = output.loss + indep_loss
+                    else:
+                        total_step_loss = output.loss
+                self._backward_step(total_step_loss)
+                if prefetch is None:
+                    total_loss += total_step_loss.item()
+                self._raw_model.evolve(raw_batch.src, raw_batch.dst, raw_batch.time, raw_batch.edge_feat)
+                if hasattr(self.neg_strategy, "update"):
+                    self.neg_strategy.update(raw_batch.src, raw_batch.dst)
+                if prefetch is not None:
+                    # Submit after this batch's RNG work, before the loss read synchronizes the stream.
+                    if step_idx + 1 < len(batches):
+                        prefetch.start_batch_prefetch(batches, step_idx + 1, wait_for_main=wait_for_main)
+                    total_loss += total_step_loss.item()
+        finally:
+            if prefetch is not None:
+                prefetch.finish_prefetch()
         return total_loss
 
     def _train_epoch_async(self) -> float:
@@ -753,7 +774,6 @@ class Engine:
         run_eval = not self._distributed or self._rank == 0
 
         if run_eval:
-            from tgengine.core.indexed_history import EventBatches
             if isinstance(eval_batches, EventBatches):
                 prepped = eval_batches.with_negatives(self.eval_neg_strategy, self._eval_graph)
             else:

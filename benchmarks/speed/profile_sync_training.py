@@ -33,7 +33,10 @@ def main():
     backend.add_argument("--nsight", action="store_true", help="Nsight Systems cudaProfilerApi capture")
     parser.add_argument("--warmup", type=int, default=32)
     parser.add_argument("--steps", type=int, default=8)
+    parser.add_argument("--start-fraction", type=float, default=0, help="Start within the training split")
     args = parser.parse_args()
+    if not 0 <= args.start_fraction < 1:
+        parser.error("Expected 0 <= --start-fraction < 1")
     if args.warmup < 1 or args.steps < 1:
         parser.error("warmup and steps must be positive")
     if args.trace and args.trace.exists():
@@ -51,7 +54,8 @@ def main():
             raise ValueError("Batch replay is unavailable for this configuration")
         if torch.device(engine.config.device).type != "cuda":
             raise ValueError("CUDA training is required")
-        if len(engine.train_batches) < args.warmup + args.steps:
+        first = int(len(engine.train_batches) * args.start_fraction)
+        if len(engine.train_batches) - first < args.warmup + args.steps:
             raise ValueError("Not enough batches for the requested window")
         trace_range = torch.cuda.nvtx.range if args.nsight else record_function
 
@@ -87,11 +91,12 @@ def main():
             for obj, method, name in [
                 (engine.neg_strategy, "sample", "negative_sampling"),
                 (engine.pipeline, "prepare", "prepare_batch"),
+                (engine.graph, "recent", "recent_history"),
                 (engine, "_step", "model_forward_and_loss"),
                 (engine, "_backward_step", "backward_and_update"),
             ]:
                 stack.enter_context(patch.object(obj, method, label(getattr(obj, method), name, trace_range)))
-            window = ProfiledBatches(engine.train_batches[:args.warmup + args.steps])
+            window = ProfiledBatches(engine.train_batches[first:first + args.warmup + args.steps])
             stack.enter_context(patch.object(engine, "train_batches", window))
             engine._train_epoch()
 
