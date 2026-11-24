@@ -758,8 +758,8 @@ class Engine:
             start = stop
 
     def _train_epoch_sync(self, prefetch: Optional[AsyncDataPipeline] = None) -> float:
-        device_loss = isinstance(self.graph, IndexedHistory) and self.graph.uses_host_edge_features
-        total_loss = torch.zeros((), dtype=torch.float64, device=self.graph.device) if device_loss else 0.0
+        host_features = isinstance(self.graph, IndexedHistory) and self.graph.uses_host_edge_features
+        total_loss = torch.zeros((), dtype=torch.float64, device=self.graph.device) if host_features else 0.0
         replay = None
         if self._prepared_replay_batches:
             from .replay import PreparedBatchReplay
@@ -767,6 +767,11 @@ class Engine:
             if not replay.enabled:
                 replay = None
         batches = self._sharded_batches()
+        if (host_features and type(batches) is EventBatches
+                and getattr(self.pipeline.prepare, "__func__", None) is DataPipeline.prepare
+                and (prefetch is None or type(prefetch) is AsyncDataPipeline)
+                and getattr(self._raw_model.evolve, "__func__", None) is TemporalModel.evolve):
+            batches = batches.without_current_edge_features()
         wait_for_main = not (type(self.neg_strategy) is RandomNegative and isinstance(batches, EventBatches))
         try:
             with tqdm(total=len(batches), desc="Training", disable=self._rank != 0) as progress:
@@ -783,7 +788,7 @@ class Engine:
                         else:
                             raw, prepared = pipe.get()
                         loss = replay.step(i, prepared) if replay is not None else self._optimize_batch(i, prepared)
-                        if device_loss:
+                        if host_features:
                             total_loss.add_(loss.detach())
                         else:
                             total_loss += loss.item()
@@ -798,7 +803,7 @@ class Engine:
         finally:
             if prefetch is not None:
                 prefetch.finish_prefetch()
-        return total_loss.item() if device_loss else total_loss
+        return total_loss.item() if host_features else total_loss
 
     def _train_epoch_async(self) -> float:
         pipe = self.async_pipeline

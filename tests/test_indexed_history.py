@@ -520,3 +520,73 @@ def test_adaptive_prefetch_keeps_training_order_and_rng_with_partial_tail(sampli
         runs.append(states)
     for actual, expected in zip(*runs, strict=True):
         torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA unavailable")
+def test_host_transfer_across_chunk_boundaries_on_worker_stream():
+    from tgengine.core.indexed_history import _transfer_feature_rows
+
+    features = torch.arange(18001 * 129, dtype=torch.int32).reshape(-1, 129)[:, 1:]
+    rows = torch.arange(18000, -1, -1).repeat(2)
+    stream = torch.cuda.Stream()
+    with torch.cuda.stream(stream):
+        transferred = _transfer_feature_rows(features, rows, stream.device)
+    torch.cuda.current_stream().wait_stream(stream)
+    torch.testing.assert_close(transferred.cpu(), features[rows], rtol=0, atol=0)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA unavailable")
+@pytest.mark.parametrize("prefetch", [False, True])
+def test_host_training_reads_current_features_only_for_evolve(prefetch, monkeypatch):
+    from tgengine.core.indexed_history import EventBatches
+    from tgengine.models.graphmixer import GraphMixer
+
+    ds = data()
+    train, full, batches = IndexedHistory.from_dataset(ds, 2, 5, "cuda", edge_feature_device="cpu")
+    model = GraphMixer(d_model=8, d_edge=5, d_time=8, K=3)
+    engine = Engine(model, train, *batches, RandomNegative(ds.num_nodes), APEval(),
+                    TrainConfig(device="cuda", batch_size=2, async_pipeline=prefetch),
+                    preloaded_eval_graph=full)
+    expected = [raw.edge_feat.clone() for raw in batches[0]]
+    read = []
+    get = EventBatches.__getitem__
+
+    def observe(view, index):
+        result = get(view, index)
+        if not isinstance(index, slice):
+            read.append(result.edge_feat)
+        return result
+
+    monkeypatch.setattr(EventBatches, "__getitem__", observe)
+    engine._train_epoch()
+    assert read == [None] * len(expected)
+
+    evolved = []
+    monkeypatch.setattr(model, "evolve", lambda src, dst, time, feat: evolved.append(feat))
+    engine._train_epoch()
+    assert len(evolved) == len(expected)
+    for actual, original in zip(evolved, expected, strict=True):
+        torch.testing.assert_close(actual, original, rtol=0, atol=0)
+    torch.testing.assert_close(batches[0][:1][0].edge_feat, expected[0])
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA unavailable")
+def test_custom_host_training_pipeline_can_read_event_payload(monkeypatch):
+    from tgengine.models.graphmixer import GraphMixer
+
+    ds = data()
+    train, full, batches = IndexedHistory.from_dataset(ds, 2, 5, "cuda", edge_feature_device="cpu")
+    engine = Engine(GraphMixer(d_model=8, d_edge=5, d_time=8, K=3), train, *batches,
+                    RandomNegative(ds.num_nodes), APEval(),
+                    TrainConfig(device="cuda", batch_size=2, async_pipeline=False), preloaded_eval_graph=full)
+    prepare = engine.pipeline.prepare
+    seen = []
+
+    def use_events(batch):
+        seen.append(batch.edge_feat)
+        return prepare(batch)
+
+    monkeypatch.setattr(engine.pipeline, "prepare", use_events)
+    engine._train_epoch()
+    for raw, event_features in zip(batches[0], seen, strict=True):
+        torch.testing.assert_close(event_features, raw.edge_feat)

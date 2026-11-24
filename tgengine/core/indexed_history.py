@@ -18,6 +18,7 @@ class EventBatches(Sequence):
     def __init__(self, table, start, end, size, width, indices=None, negatives=None, node_features=None,
                  edge_feature_scale=None, node_feature_scale=None):
         self.table = table
+        self._load_current_features = True
         self.node_feature_scale = node_feature_scale
         self.node_features = node_features
         self.edge_feature_scale = edge_feature_scale
@@ -35,9 +36,9 @@ class EventBatches(Sequence):
 
     def __getitem__(self, index):
         if isinstance(index, slice):
-            return EventBatches(self.table, self.start, self.end, self.size, self.width,
-                                self.indices[index], self.negatives, self.node_features,
-                                self.edge_feature_scale, self.node_feature_scale)
+            view = copy(self)
+            view.indices = self.indices[index]
+            return view
         first = self.start + self.indices[index] * self.size
         sl = slice(first, min(self.end, first + self.size))
         src, dst, time, features = self.table
@@ -45,10 +46,18 @@ class EventBatches(Sequence):
         node_feat = self.node_features[src[sl]] if self.node_features is not None else None
         if self.node_feature_scale is not None:
             node_feat = decode_features(node_feat, self.node_feature_scale)
-        edge_feat = _pad_features(decode_features(features[sl].to(src.device), self.edge_feature_scale),
-                                  self.width)
+        edge_feat = None
+        if self._load_current_features:
+            edge_feat = _pad_features(decode_features(features[sl].to(src.device), self.edge_feature_scale),
+                                      self.width)
         return RawBatch(src[sl], dst[sl], time[sl], edge_feat,
                         neg=neg, node_feat=node_feat)
+
+    def without_current_edge_features(self):
+        """Share history features while omitting the raw event payload used by evolve()."""
+        view = copy(self)
+        view._load_current_features = False
+        return view
 
     def with_negatives(self, strategy, graph):
         if self.negatives is not None:
@@ -83,12 +92,22 @@ def _place_features(features, device, placement, reserve):
 
 def _transfer_feature_rows(features, rows, device):
     if features.requires_grad:
-        packed = torch.index_select(features, 0, rows)
-    else:
-        packed = torch.empty((rows.numel(), features.shape[1]), dtype=features.dtype,
-                             device="cpu", pin_memory=True)
+        return torch.index_select(features, 0, rows).to(device, non_blocking=True)
+
+    shape = (rows.numel(), features.shape[1])
+    packed = torch.empty(shape, dtype=features.dtype, device="cpu", pin_memory=True)
+    chunk_bytes = 2 * 1024**2
+    if packed.nbytes <= chunk_bytes:
         torch.index_select(features, 0, rows, out=packed)
-    return packed.to(device, non_blocking=True)
+        return packed.to(device, non_blocking=True)
+
+    chunk_rows = max(1, chunk_bytes // (packed.size(1) * packed.element_size()))
+    output = torch.empty(shape, dtype=features.dtype, device=device)
+    for start in range(0, len(rows), chunk_rows):
+        block = slice(start, start + chunk_rows)
+        torch.index_select(features, 0, rows[block], out=packed[block])
+        output[block].copy_(packed[block], non_blocking=True)
+    return output
 
 
 def _unique_host_features(features, event_rows, mask, width, scale, cache):

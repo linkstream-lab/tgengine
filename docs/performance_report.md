@@ -1,5 +1,28 @@
 # TGEngine Framework Performance Report
 
+## 训练时并行取数和上传（2026-11-24）
+
+全量 tgbl-comment，44,314,507 条事件，128 维 INT8 边特征放主存，索引放 scnu RTX 4080。FP32 DyGMamba，宽 64、两层，batch 200，使用 CUDA Graph 重放，关闭显存特征缓存。对照在同一进程内交替四轮，从相同权重、随机种子和训练中点开始，每步执行前向、反向和 Adam 更新。固定模式热身 16 步，自动模式热身 48 步（含校准），都在后续 64 步无 profiler 计时。以下列出 ms/步中位数，吞吐变化取同轮配对比的中位数。[逐轮吞吐、损失、短窗口 AP、峰值显存和时间线统计](../benchmarks/results/tgbl-comment-training-io-4080.json)
+
+| K | 训练取数策略 | 旧版 ms/步 | 新版 ms/步 | 配对吞吐变化 |
+|---:|---|---:|---:|---:|
+| 128 | 同步准备 | 10.681 | 10.147 | +5.01% |
+| 128 | 固定跨批预取 | 9.245 | 9.244 | −0.02% |
+| 128 | 自动选择 | 9.350 | 9.365 | −0.18% |
+| 256 | 同步准备 | 20.381 | 19.581 | +4.07% |
+| 256 | 固定跨批预取 | 18.171 | 18.164 | +0.03% |
+| 256 | 自动选择 | 18.291 | 18.309 | +0.02% |
+
+新版按 2 MiB 的目标块大小收集冻结的主存特征行，异步上传一块时 CPU 可以填充下一块。小请求整体上传，可训练特征保留可微取数。标准训练管线还跳过无状态模型用不到的当前事件特征读取和上传。历史邻居特征照常读取，重写了 `evolve` 的模型会收到当前事件原始特征。吞吐对照中，每个 K 的四次自动选择都启用了跨批预取。新旧版本八批验证 AP 的配对绝对差最大为 7.3×10⁻⁷。
+
+只切换分块传输的 Nsight Systems 对照保留了当前事件上传。K=256 的 16 步均上传 128,116,480 字节，主存到显存传输与 CPU 收集的重叠由 0 升至 **6.83 ms**，占新版上传活跃时间 10.74 ms 的 **63.6%**。K=128 从 0 升至 2.97 ms，占 6.31 ms 的 47.0%。在 K=256，旧版 11.16 ms 的上传里已有 10.13 ms 与训练图内核相叠；增加 CPU 侧重叠对已启用跨批预取的整步吞吐影响很小。图中截取各自 16 步时间线的第 50–110 ms。
+
+![CPU 收集、主存上传与训练 CUDA Graph 内核的 Nsight Systems 时间线](../benchmarks/results/tgbl-comment-training-io-4080.png)
+
+单独跳过当前事件特征、保留分块上传，在 K=128/256 同步模式的配对吞吐分别提高 4.16%/1.90%。仅切换分块上传，在宽 16、单层 DyGMamba 的同步路径分别提高 2.88%/1.77%，固定跨批预取的结果有波动。这里测的是数据已装入主存后的训练，未测冷盘或超出主存容量的负载。
+
+准备目录沿用全图主存基准。在仓库根目录执行 `scripts/run_mamba.sh -m benchmarks.speed.bench_training_io "$WORK"` 可对照同步与预取，追加 `--mode auto --warmup 48` 测自动策略。用 `--compare transfer` 隔离分块传输，`--compare current` 隔离当前事件读取。采集时间线时给 Nsight 增加 `--cuda-graph-trace=node --capture-range=cudaProfilerApi --capture-range-end=repeat:4 --export=sqlite`，传给基准 `--trace --steps 16 --reps 1 --mode prefetch --compare transfer`。使用 `python3 -m benchmarks.speed.analyze_training_io_trace TRACE.*.sqlite` 重算重叠区间。
+
 ## 历史负采样与连续时间查询的重复量（2026-11-24）
 
 scnu RTX 4080，无 profiler，和 `86e40fa` 的同一历史负采样策略交替对照四轮。采样池 8,192 个节点，每节点 512 槽，一半节点已填满，其余为空。每轮热身 16 步、计时 96 步。微秒数为中位数。新版读取已有计数和一个目标槽，同批多个事件写同一槽时按先后顺序保留最后一个。[逐窗口数据和训练损失](../benchmarks/results/historical-negative-4080.json)
