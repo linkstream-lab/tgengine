@@ -11,6 +11,7 @@ TGEngine trains PyTorch models on timestamped graph interactions. Each training 
 | Implement a model with the same sampler and training loop | [Add a model](adding_models.md) |
 | Look up batch fields, sampling semantics and evaluation interfaces | [Python API](api_reference.md) |
 | Trace an event through sampling, feature lookup, scoring and state updates | [Architecture](architecture.md) |
+| Estimate graph memory and handle host-backed attributes | [Large graph storage](large_graphs.md) |
 | Choose feature placement, prefetch and GPU operators | [GPU execution](gpu_execution.md) |
 | Compare training throughput, operator latency, memory and validation results | [Performance evidence and trial data](performance.md) |
 

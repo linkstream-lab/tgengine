@@ -53,6 +53,8 @@ metrics = train_from_yaml("dygformer/uci", overrides=["training.epochs=1"])
 
 在 RTX 4080 上，两层 FP32 DyGMamba 使用完整 tgbl-comment 索引（4431 万次交互）和主存中的 128 维 INT8 特征。每批 200 个事件，K=256 时固定预取将训练单步耗时中位数从 **20.70 ms 降至 18.52 ms**。K=128 时同步准备更快。[计时区间、GPU 活跃占比与逐次结果](docs/performance.md#when-host-prefetch-helps)
 
+[大图存储与容量估算](docs/large_graphs.md)
+
 ## DyGFormer 性能对照
 
 两侧均使用 TGEngine 的 DyGFormer 在 RTX 4080 上训练，每批 200 个事件。本地对照程序采用 DyGLib 风格的邻接表，在 CPU 上采样。表中记录一次训练遍历的时间，不含初始化和评估。[对照条件](docs/performance.md#historical-cpu-sampling-baseline)

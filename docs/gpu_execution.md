@@ -17,6 +17,8 @@ Backend selection is per operation. Triton can compile a new specialization on f
 
 `data.edge_feature_dtype` controls the stored edge table. Encoded INT8 rows use one byte per value and are decoded to FP32 using their scale when materialized. They can reduce table memory and transfer volume. Batch inputs still expand to FP32 during gathering, and the encoded values may differ from the original features. The loader checks range and reconstruction error for automatic encoding and falls back to FP32 when the checks fail. Use `float32` to retain FP32 source values. `training.amp_dtype` separately controls mixed precision for eligible model operations.
 
+See [large graph storage](large_graphs.md) for memory estimates and what fits on the training device.
+
 On supported models, `data.compact_edge_features` can also omit the trailing zero padding from gathered features. This reduces batch width without dropping selected feature columns. Feature quantization and compact width can be configured separately within the model and loader's supported settings.
 
 For indexed history, `data.edge_feature_device: auto` uses available GPU memory and the training reserve to choose placement. `device` keeps the table with the graph. `cpu` keeps the feature table on the host while topology and temporal lookup stay on the configured training device. On CUDA, host placement makes room for model activations and optimizer state at the cost of copying selected rows for each batch. The regular host gather stages selected rows in pinned CPU memory for non-blocking copies.

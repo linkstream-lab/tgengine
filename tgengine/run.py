@@ -113,8 +113,8 @@ def _build_eval_protocol(cfg: dict, dataset_info: dict, device: str):
 def train_from_config(cfg: dict) -> dict[str, float]:
     """Train from the same configuration mapping accepted by the YAML CLI."""
     from tgengine.core.dataset import PAD_FEAT_DIM, load_dataset
-    from tgengine.core.edge_encoding import validate_edge_feature_encoding
-    from tgengine.core.temporal_graph import TemporalGraph
+    from tgengine.core.storage.edge_encoding import validate_edge_feature_encoding
+    from tgengine.core.storage.temporal_graph import TemporalGraph
     from tgengine.engine import Engine, TrainConfig
     from tgengine.engine.feature_placement import auto_host_transfer, configure_feature_cache, training_reserve
 
@@ -265,7 +265,7 @@ def train_from_config(cfg: dict) -> dict[str, float]:
         graph = TemporalGraph(ds.num_nodes, edge_feat_dim=ds.edge_feat_dim, device=device)
         batches = [ds.get_batches(split, batch_size, device) for split in ("train", "val", "test")]
     else:
-        from tgengine.core.indexed_history import IndexedHistory
+        from tgengine.core.storage.indexed_history import IndexedHistory
         graph_width = ds.edge_feat_dim if compact else width
         model.to(device)
         needs_reserve = using_cuda and feature_device != "device"

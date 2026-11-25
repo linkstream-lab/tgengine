@@ -1,7 +1,7 @@
 import torch
 
-from . import kernels
-from .batch import NeighborData
+from .. import kernels
+from ..batch import NeighborData
 
 
 _ID_DTYPES = (torch.int32, torch.int64)

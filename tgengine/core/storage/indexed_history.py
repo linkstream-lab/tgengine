@@ -7,8 +7,9 @@ import numpy as np
 import torch
 from torch.nn.functional import pad
 
-from . import kernels, row_materialization, time_windows
-from .batch import NeighborData, RawBatch
+from .. import kernels, time_windows
+from . import row_materialization
+from ..batch import NeighborData, RawBatch
 from .edge_encoding import decode_features, validate_edge_feature_encoding
 from .host_feature_cache import HostFeatureCache
 from .temporal_graph import TemporalGraph

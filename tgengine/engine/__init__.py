@@ -12,8 +12,8 @@ import torch.nn as nn
 from tqdm import tqdm
 
 from tgengine.core.batch import RawBatch
-from tgengine.core.indexed_history import EventBatches, IndexedHistory
-from tgengine.core.temporal_graph import TemporalGraph
+from tgengine.core.storage.indexed_history import EventBatches, IndexedHistory
+from tgengine.core.storage.temporal_graph import TemporalGraph
 from tgengine.models.base import EmbeddingBundle, ModelOutput, TemporalModel
 from tgengine.pipeline import DataPipeline
 from tgengine.pipeline.async_pipeline import AsyncDataPipeline

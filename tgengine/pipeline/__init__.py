@@ -8,7 +8,7 @@ from torch import Tensor
 from tgengine.core.batch import NeighborData, PreparedBatch, RawBatch
 from tgengine.core.gather_spec import GatherSpec
 from tgengine.core.shared_neighbors import count_shared_neighbors
-from tgengine.core.temporal_graph import TemporalGraph
+from tgengine.core.storage.temporal_graph import TemporalGraph
 from tgengine.pipeline.negatives import HistoricalNegative, HistoricalNegPool
 
 

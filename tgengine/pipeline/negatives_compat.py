@@ -15,7 +15,7 @@ import numpy as np
 import torch
 from torch import Tensor
 
-from tgengine.core.temporal_graph import TemporalGraph
+from tgengine.core.storage.temporal_graph import TemporalGraph
 from tgengine.pipeline.negatives import NegativeStrategy
 
 

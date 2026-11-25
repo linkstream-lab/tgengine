@@ -16,6 +16,8 @@ nav:
   - Add a model: adding_models.md
   - Architecture: architecture.md
   - GPU execution: gpu_execution.md
+  - Large graph storage: large_graphs.md
+  - Storage design: storage_design.md
   - Performance evidence: performance.md
   - Python API: api_reference.md
 hooks:

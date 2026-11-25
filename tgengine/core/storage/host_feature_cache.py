@@ -3,7 +3,7 @@ from threading import Lock
 import torch
 from torch.nn.functional import pad
 
-from . import kernels
+from .. import kernels
 from .edge_encoding import decode_features
 
 

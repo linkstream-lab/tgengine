@@ -16,7 +16,7 @@ from sklearn.metrics import (
 from torch import Tensor
 
 from tgengine.core.batch import NeighborData, RawBatch
-from tgengine.core.temporal_graph import TemporalGraph
+from tgengine.core.storage.temporal_graph import TemporalGraph
 from tgengine.models.base import TemporalModel
 from tgengine.pipeline import DataPipeline
 from tgengine.pipeline.negatives import (

@@ -6,11 +6,11 @@ from typing import Optional
 import torch
 from torch import Tensor
 
-from .batch import NeighborData, RawBatch
-from . import kernels as _kernels
-from .shared_neighbors import count_shared_neighbors
-from .stream_kernels import append_ring, stream_recent
-from .kernels import (
+from ..batch import NeighborData, RawBatch
+from .. import kernels as _kernels
+from ..shared_neighbors import count_shared_neighbors
+from ..stream_kernels import append_ring, stream_recent
+from ..kernels import (
     cuda_temporal_recent_k, cuda_temporal_recent_2hop, cuda_co_neighbor_count,
     triton_temporal_recent_k, _ensure_cuda_ext,
 )

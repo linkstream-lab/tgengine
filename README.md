@@ -53,6 +53,8 @@ The temporal index and edge feature table can live on different devices. With au
 
 On an RTX 4080, a two-layer FP32 DyGMamba trained on a full tgbl-comment index of 44.3 million events with 128-dimensional INT8 features in host memory. At 200 events per batch and K=256, fixed prefetch reduced the median training step from **20.70 to 18.52 ms**. At K=128, synchronous preparation was faster. [Timing windows, GPU activity and trial data](docs/performance.md#when-host-prefetch-helps)
 
+[Large graph storage](docs/large_graphs.md)
+
 ## DyGFormer benchmark
 
 Both paths ran TGEngine’s DyGFormer on an RTX 4080 with 200 events per batch. The local reference sampled on the CPU using a DyGLib-style adjacency list. The times cover a training pass and exclude setup and evaluation. [Benchmark conditions](docs/performance.md#historical-cpu-sampling-baseline)

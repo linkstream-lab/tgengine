@@ -36,7 +36,7 @@ import torch
 from torch import Tensor
 
 from .batch import RawBatch
-from .edge_encoding import decode_features, load_feature_rows, validate_edge_feature_encoding
+from .storage.edge_encoding import decode_features, load_feature_rows, validate_edge_feature_encoding
 
 PAD_FEAT_DIM = 172
 

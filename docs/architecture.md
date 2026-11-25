@@ -56,3 +56,16 @@ The built-in evaluation protocols score against the evaluation graph without cal
 - Submit chronological batches to the Python `Engine` when model state depends on event order. Graph indexing sorts history for lookups, while the engine invokes state hooks in batch processing order.
 
 [Custom model guide](adding_models.md) · [Python API](api_reference.md) · [Training and evaluation](training.md)
+
+
+## Where to find the code
+
+| Path | Responsibility |
+|---|---|
+| `tgengine/core/storage/` | Frozen indexed history, streaming graph and overflow storage, edge encoding, row materialization and the host feature cache |
+| `tgengine/core/dataset.py` | Input formats, chronology, feature alignment and dataset splits |
+| `tgengine/core/kernels.py`, `tgengine/core/csrc/` | GPU operator dispatch and native CUDA sources |
+| `tgengine/pipeline/` | Negative sampling, neighbor queries and construction of model inputs |
+| `tgengine/engine/` | Training, evaluation, feature placement policy and CUDA Graph replay |
+
+Use `from tgengine import IndexedHistory, TemporalGraph` in application code. See [large graph storage](large_graphs.md) for placement and [storage design](storage_design.md) for the proposed backend.

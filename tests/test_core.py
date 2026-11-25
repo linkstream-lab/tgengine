@@ -1,5 +1,7 @@
 """Basic smoke test for TGEngine core components."""
 
+from importlib import import_module
+
 import pytest
 import torch
 
@@ -10,6 +12,12 @@ from tgengine.pipeline import DataPipeline
 from tgengine.models.dygmamba import DyGMamba
 from tgengine.models.dygformer import DyGFormer
 from tgengine.models.tgn import TGN
+
+
+@pytest.mark.parametrize("name", ("edge_encoding", "host_feature_cache", "indexed_history",
+                                  "row_materialization", "temporal_graph"))
+def test_legacy_storage_import_is_the_same_module(name):
+    assert import_module(f"tgengine.core.{name}") is import_module(f"tgengine.core.storage.{name}")
 
 
 def test_temporal_graph_basic():

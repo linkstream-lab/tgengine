@@ -9,7 +9,7 @@ import torch
 
 from tgengine.core.batch import RawBatch, PreparedBatch
 from tgengine.core.gather_spec import GatherSpec
-from tgengine.core.temporal_graph import TemporalGraph
+from tgengine.core.storage.temporal_graph import TemporalGraph
 from tgengine.pipeline import DataPipeline
 from tgengine.pipeline.negatives import NegativeStrategy
 

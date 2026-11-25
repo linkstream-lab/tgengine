@@ -322,7 +322,7 @@ class MixedDataset:
 
     def make_graph(self, buffer_size: int = 32, device: str = "cpu"):
         """Create a TemporalGraph sized for this mixed dataset."""
-        from tgengine.core.temporal_graph import TemporalGraph
+        from tgengine.core.storage.temporal_graph import TemporalGraph
         return TemporalGraph(
             self.num_nodes,
             buffer_size=buffer_size,
