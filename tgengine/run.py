@@ -128,7 +128,8 @@ def build_index_from_config(config, output, overrides=()):
     model = _model_class(cfg["model"]["name"])
     options = _dataset_options(data, cfg.get("eval"))
     dataset = load_dataset(data["dataset"], data.get("root", "."), load_features=model.uses_raw_features, **options)
-    write_index(output, dataset, training.get("batch_size", 200), name=data["dataset"], data_options=options)
+    write_index(output, dataset, training.get("batch_size", 200), name=data["dataset"], data_options=options,
+                index_layout=data.get("index_layout", "flat"))
     print(f"Wrote temporal index: {dataset.num_edges:,} events, {dataset.num_nodes:,} nodes")
 
 
@@ -149,7 +150,7 @@ def train_from_config(cfg: dict) -> dict[str, float]:
                                     "edge_feature_device", "node_feature_dtype", "edge_feature_dtype", "edge_feature_scale",
                                     "training_reserve_gib", "host_feature_transfer", "host_feature_cache_mib",
                                     "index_path", "topology_device", "storage_cache_mib", "storage_cache_policy",
-                                    "index_io_advice"})
+                                    "index_io_advice", "index_layout"})
     if not data_cfg.get("dataset"):
         raise ValueError("Missing data.dataset")
 
@@ -239,6 +240,8 @@ def train_from_config(cfg: dict) -> dict[str, float]:
         stored = PersistentIndex(stored, expected_dataset=data_cfg["dataset"],
                                  features=cls.uses_raw_features, negatives=options["load_eval_negatives"],
                                  io_advice=data_cfg.get("index_io_advice", "normal"))
+        if data_cfg.get("index_layout", stored.index_layout) != stored.index_layout:
+            raise ValueError("data.index_layout does not match the snapshot layout")
         stored.check_options(options)
         ds = stored.dataset
     else:
@@ -315,6 +318,7 @@ def train_from_config(cfg: dict) -> dict[str, float]:
             graph_class = HostIndexedHistory
             if stored is not None:
                 storage_args["block_times"] = stored.block_times
+                storage_args["adjacency_pages"] = stored.adjacency_pages
         graph_width = ds.edge_feat_dim if compact else width
         model.to(device)
         needs_reserve = using_cuda and feature_device != "device"

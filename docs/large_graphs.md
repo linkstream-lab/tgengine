@@ -33,7 +33,7 @@ Use compact nonnegative node IDs where practical. Keep original event timestamps
 
 ## Reuse a persistent index
 
-Build the index once with the same dataset, feature columns, encoding, and evaluation options used by the training preset. Choose a new output directory on the storage tier you want to measure.
+Build a LinkStream Index snapshot once with the same dataset, feature columns, encoding, and evaluation options used by the training preset. Choose a new output directory on the storage tier you want to measure.
 
 ```bash
 tgengine build-index your-config.yaml indexes/my-graph
@@ -42,5 +42,26 @@ tgengine train your-config.yaml data.index_path=indexes/my-graph \
 ```
 
 The index retains event rows, original timestamp precision, adjacency order, and the split views. A retry uses a new directory. The writer publishes a complete snapshot directory after construction succeeds. Change input data, feature selection, or the stored candidate protocol by building another index. The loader maps the arrays as copy-on-write files and can read them on demand from NVMe. Linux users can compare the default page-cache policy with `data.index_io_advice=random` to disable mapping read-ahead for event and adjacency arrays. The current builder uses in-memory sorting. Size host RAM for index construction separately from runtime.
+
+For the existing feature queries, see [time-window queries](api_reference.md#time-window-queries). For exact traversals, PageRank, and clustering, see the [graph analytics design](storage_design.md#graph-analytics-access-patterns).
+
+## Try paged adjacency
+
+Build an opt-in paged snapshot with `tgengine build-index your-config.yaml indexes/my-graph-paged data.index_layout=paged`. Use the same training command with the new path and host topology to query the pages during training. The flat format remains the build default.
+
+The same snapshot exposes chronological event batches, exact backward two-hop walks, and a directed CSR projection for static analytics.
+
+```python
+from tgengine import LinkStreamIndex
+
+index = LinkStreamIndex("indexes/my-graph-paged", features=False, negatives=False)
+for events in index.iter_events(training=True, start=0, stop=cutoff):
+    consume_events(events.src, events.dst, events.time)
+
+walks = index.iter_two_hop(node, cutoff, start=cutoff - window, training=True)
+adjacency = index.snapshot_csr(training=True, start=0, stop=cutoff)
+```
+
+Event scans include the lower time bound and exclude the upper bound. Equal timestamps are scanned in original event-row order. A two-hop walk uses two incident events with strictly decreasing timestamps before the cutoff and counts each self-loop event once per hop. The static projection uses the original source-to-destination orientation and counts repeated directed edges as weights. Set `training=True` to restrict all three operations to training events.
 
 To compare an optional shared GPU cache of resolved event topology and feature extents, set `data.storage_cache_mib=32` and choose `data.storage_cache_policy=fixed` or `joint`. Both require host topology and CUDA. The fixed policy splits the budget equally. The joint policy can move capacity across the two kinds of extent. The default budget is zero. Use `training.async_pipeline=true` for a fixed one-batch lookahead comparison. [Storage design](storage_design.md)

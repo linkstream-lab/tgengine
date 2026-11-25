@@ -9,6 +9,7 @@ from .utils.download import download_dataset, list_available_datasets, list_data
 from .utils import prepare_ranking_negs
 from .core.gather_spec import GatherSpec, NeighborSpec
 from .core.storage.indexed_history import IndexedHistory
+from .core.storage.persistent_index import LinkStreamIndex
 from .core.time_windows import WindowAggregates
 from .core.storage.temporal_graph import TemporalGraph
 from .engine import (
@@ -73,6 +74,7 @@ __all__ = [
     # core
     "GatherSpec",
     "IndexedHistory",
+    "LinkStreamIndex",
     "WindowAggregates",
     "NeighborData",
     "NeighborSpec",

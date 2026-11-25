@@ -1,6 +1,6 @@
-# Design for large temporal graph storage
+# LinkStream Index design
 
-The first target is exact continuous-time training on a single GPU when the topology and features exceed the memory left after reserving model state. This page describes the storage backend, its experimental cache policies, and the comparisons used to assess them. For the shipping implementation and configuration, see [storage for large temporal graphs](large_graphs.md).
+LinkStream Index is TGEngine's persistent index for continuous-time graphs. The current backend targets exact temporal queries during single-GPU training when topology and features exceed the memory left after reserving model state. For the shipping implementation and configuration, see [storage for large temporal graphs](large_graphs.md).
 
 ## Starting point
 
@@ -15,6 +15,32 @@ At one billion events, two 4-byte endpoint IDs, a 4-byte time field and two 4-by
 3. **Map the same files on NVMe.** The runtime uses the operating system page cache and sorted row gathering. Cold and warm cache measurements are separate. Streaming append and lossless compression are follow-up designs after the frozen backend has been measured.
 
 The index is reusable across epochs and sampling settings. Its size depends on the event data and index layout. Each iteration still takes its samples online.
+
+The opt-in paged format stores each adjacency incidence as a timestamp, event ID, and neighbor ID in a 4 KiB page. Small adjacency ranges can share a page. The compact page directory narrows searches before the sampler touches exact timestamps. Pages replace the flat adjacency ID array in this format. If event rows already follow chronological order, scans reuse those columns directly. Otherwise the writer creates a separate ordered stream of topology columns and original event IDs. The builder still uses in-memory sorting.
+
+## Graph analytics access patterns
+
+Both layouts support exact window incidence counts, latest interaction age, pair interaction counts, and bounded one- and two-hop sampling. The host implementation of pair counts scans the widest requested window for each query. LinkStream Index also provides chronological event scans, exact backward two-hop walks, and static snapshot projections.
+
+| Workload | Access pattern for a paged format |
+|---|---|
+| Time-window features | Use per-node time bounds. Compute interaction counts from the two boundary positions. Scan selected columns for statistics such as unique neighbors or feature sums, and maintain rolling state for repeated windows when it is cheaper. |
+| Exact time-respecting hops and reachability | Read the eligible adjacency range for each frontier state and propagate its time bound. Group reads by page and retain the states required by the path definition. Bound sampled fanout only for explicitly sampled queries. A chronological event scan is also a baseline for algorithms such as earliest arrival. [Temporal path algorithms](https://www.cse.cuhk.edu.hk/~jcheng/papers/tmpPath_vldb14.pdf) |
+| Snapshot BFS, centrality, clustering coefficient, and PageRank | Project the requested time slice onto a compact adjacency representation. Build a CSR view once when the graph fits, and reuse it across traversals and PageRank iterations. Compare a blockwise snapshot scan when it exceeds host memory. |
+| Temporal triangle motifs and clustering | Use ordered edge lists within each time window. Algorithms can use a static projection to find candidate triples, then count instances using the original edge order and times. High-degree nodes and repeated pair events can still dominate the work. [Motifs in Temporal Networks](https://arxiv.org/abs/1612.09259) |
+| Streaming centralities such as the 2016 Temporal PageRank | Read source, destination, and timestamp in event order and maintain the algorithm's per-node state. The scan can skip adjacency and edge features. Use a stable time-ordered view where stored row order differs from chronological order. [Temporal PageRank](https://users.ics.aalto.fi/gionis/temporal-pagerank.pdf) |
+
+Build snapshot views on demand and reuse them for the same graph version, visibility and time window. The current snapshot projection preserves direction and self-loops and sums repeated edges as interaction counts. The flat layout remains available for direct comparisons. The Python API exposes the three access paths, and the benchmark runs the two ranking algorithms. [Usage](large_graphs.md#try-paged-adjacency)
+
+Check output equivalence before timing. Include equal timestamps, repeated edges, directed edges, self-loops, and split boundaries. A temporal path specification must define its time order and whether equal timestamps can be traversed. Features used during training must observe the training query's cutoff and split visibility.
+
+On the same machine and with matching host and GPU memory budgets, compare window queries and exact temporal hops with the existing temporal adjacency. Compare Temporal PageRank with a chronological edge scan, and snapshot PageRank with a conventional CSR view of the same graph. Match the algorithm semantics and convergence tolerance. Report cold and warm wall time, physical read bytes, peak memory, and any view construction separately. Include construction in the one-off total and amortize it explicitly for repeated runs. Keep a new layout optional until it improves the targeted temporal workloads and preserves efficient scan and snapshot execution.
+
+### Small analytics comparison
+
+The first comparison used 32,768 tgbl-comment events on an RTX 4080 system with local NVMe. It checked 32 window queries at two widths, 2,244 exact two-hop walks from eight starting nodes, 30 iterations of static PageRank on CUDA, and Temporal PageRank on the host. Timings were collected after verifying window and walk results against event scans, static PageRank against a direct per-edge implementation, and Temporal PageRank against the same stable event sequence at two batch sizes.
+
+Each layout ran once per workload with advisory page eviction and once immediately afterward. The paged snapshot used 1.82 MiB versus 1.07 MiB for flat. For window queries it read 1,096 KiB versus 736 KiB cold, and for exact two-hop it read 1,136 KiB versus 768 KiB. Warm static PageRank was 18.5 ms versus 18.0 ms including CSR preparation. Cold timings include index opening and showed large single-run variation. This comparison checks correctness and documents the observed I/O cost on a small workload. It leaves the flat build format as the default. [Raw measurements](https://github.com/linkstream-lab/tgengine/blob/main/benchmarks/results/linkstream-analytics-4080.json)
 
 ## Use query deadlines to place data
 

@@ -273,6 +273,8 @@ class IndexedHistory(TemporalGraph):
         index_device = "cpu" if graph.uses_host_topology else graph.device
         graph._offsets = offsets.to(index_device)
         graph.rows = rows.to(index_device)
+        if not graph.uses_host_topology:
+            graph.rows = graph.rows.contiguous()
         topology = tuple(col.to(index_device) for col in table[:3])
         counts = counts.to(index_device)
         node_features = ds.node_feat.to(device) if ds.node_feat is not None else None
@@ -293,6 +295,8 @@ class IndexedHistory(TemporalGraph):
             train._offsets = train_offsets.to(index_device)
         if train_rows is not None:
             train.rows = train_rows.to(index_device)
+            if not train.uses_host_topology:
+                train.rows = train.rows.contiguous()
         bounds = (0, ds.train_end, ds.val_end, ds.num_edges)
         batches = [EventBatches(graph.table, a, b, batch_size, width, node_features=node_features,
                                 edge_feature_scale=edge_feature_scale, node_feature_scale=ds.node_feature_scale,

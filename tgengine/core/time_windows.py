@@ -107,13 +107,17 @@ def _partner_reference(graph, nodes, partners, lower, upper, counts):
     if not counts.numel():
         return partner_counts
     src, dst = graph.table[:2]
+    pages = getattr(graph, "_adjacency_pages", None)
     first = lower.amin(dim=1)
     ranges = torch.stack((first, upper), dim=1).tolist()
     for row, (start, end) in enumerate(ranges):
         if end == start:
             continue
-        event_rows = graph.rows[start:end].long()
-        other = torch.where(src[event_rows] == nodes[row], dst[event_rows], src[event_rows])
+        if pages is not None:
+            other = torch.from_numpy(pages.records["neighbor"][start:end])
+        else:
+            event_rows = graph.rows[start:end].long()
+            other = torch.where(src[event_rows] == nodes[row], dst[event_rows], src[event_rows])
         matches = (other == partners[row]).long()
         prefix = torch.cat((matches.new_zeros(1), matches.cumsum(dim=0)))
         partner_counts[row] = prefix[-1] - prefix[lower[row] - start]
@@ -125,7 +129,10 @@ def _aggregate_reference(graph, nodes, times, widths, partners):
     lower, upper = _bounds_reference(graph, nodes, times, widths)
     counts = upper[:, None] - lower
     if graph.rows.numel():
-        latest = graph.table[2][graph.rows[(upper - 1).clamp_min(0)].long()]
+        positions = (upper - 1).clamp_min(0)
+        pages = getattr(graph, "_adjacency_pages", None)
+        latest = (torch.from_numpy(pages.records["time"][positions.numpy()]) if pages is not None
+                  else graph.table[2][graph.rows[positions].long()])
         latest_age = (times - latest)[:, None].expand_as(counts).masked_fill(counts == 0, 0)
     else:
         latest_age = times.new_zeros(counts.shape)

@@ -7,21 +7,10 @@ import torch
 
 from .. import time_windows
 from ..batch import NeighborData
+from .adjacency_pages import cutoff_rank
 from .edge_encoding import decode_features
 from .indexed_history import IndexedHistory, _pad_features, _unique_host_features
 from .persistent_index import _BLOCK_ROWS
-
-
-def _lower_bound(start, stop, cutoffs, read):
-    lo, hi = np.broadcast_arrays(start, stop, cutoffs)[:2]
-    lo, hi = lo.copy(), hi.copy()
-    cutoffs = np.broadcast_to(cutoffs, lo.shape)
-    while (active := lo < hi).any():
-        mid = lo[active] + (hi[active] - lo[active]) // 2
-        below = read(mid) < cutoffs[active]
-        lo[active] = np.where(below, mid + 1, lo[active])
-        hi[active] = np.where(below, hi[active], mid)
-    return lo
 
 
 class HostIndexedHistory(IndexedHistory):
@@ -29,12 +18,17 @@ class HostIndexedHistory(IndexedHistory):
     supports_topology_replay = False
     extent_cache = None
     read_metrics = None
+    _adjacency_pages = None
 
     @classmethod
-    def from_dataset(cls, *args, block_times=None, **kwargs):
+    def from_dataset(cls, *args, block_times=None, adjacency_pages=None, **kwargs):
         train, full, batches = super().from_dataset(*args, **kwargs)
         for view, training in ((full, False), (train, True)):
-            if block_times is None:
+            if adjacency_pages is not None:
+                view._adjacency_pages = adjacency_pages(training)
+            if view._adjacency_pages is not None:
+                view._block_times = view._adjacency_pages.block_times
+            elif block_times is None:
                 view._block_times = view.table[2][view.rows[_BLOCK_ROWS - 1::_BLOCK_ROWS].long()].numpy()
             else:
                 view._block_times = block_times(training)
@@ -48,15 +42,12 @@ class HostIndexedHistory(IndexedHistory):
         self.extent_cache = ExtentCache(self.device, budget, policy)
 
     def _rank(self, start, stop, cutoffs):
-        blocks = self._block_times
-        if blocks.size:
-            first = (start + _BLOCK_ROWS - 1) // _BLOCK_ROWS
-            last = stop // _BLOCK_ROWS
-            rank = _lower_bound(first, last, cutoffs, blocks.__getitem__)
-            start = np.where(rank > first, rank * _BLOCK_ROWS, start)
-            stop = np.where(rank < last, (rank + 1) * _BLOCK_ROWS, stop)
+        pages = self._adjacency_pages
+        if pages is not None:
+            return cutoff_rank(start, stop, cutoffs, self._block_times, pages.block_rows,
+                               pages.records["time"].__getitem__)
         row_ids, ts = self.rows.numpy(), self.table[2].numpy()
-        return _lower_bound(start, stop, cutoffs, lambda pos: ts[row_ids[pos]])
+        return cutoff_rank(start, stop, cutoffs, self._block_times, _BLOCK_ROWS, lambda pos: ts[row_ids[pos]])
 
     def _query_ends(self, nodes):
         valid = (nodes >= 0) & (nodes < self.num_nodes)
