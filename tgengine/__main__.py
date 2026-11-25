@@ -13,6 +13,15 @@ def cmd_train(args):
     _run_config_cli(args.config, args.overrides)
 
 
+def cmd_build_index(args):
+    from tgengine.run import build_index_from_config
+
+    try:
+        build_index_from_config(args.config, args.output, args.overrides)
+    except (OSError, ValueError, KeyError) as exc:
+        raise SystemExit(f"Error: {exc}") from None
+
+
 def cmd_show_config(args):
     from tgengine.run import _run_config_cli
 
@@ -94,6 +103,12 @@ def main():
     )
     _add_config_arguments(p_train)
     p_train.set_defaults(func=cmd_train)
+
+    p_index = subparsers.add_parser("build-index", help="Build a reusable temporal index snapshot")
+    p_index.add_argument("config", help="YAML file path or bundled training preset")
+    p_index.add_argument("output", help="New directory for the index")
+    p_index.add_argument("overrides", metavar="KEY=VALUE", nargs="*", help="Override a YAML setting")
+    p_index.set_defaults(func=cmd_build_index)
 
     p_show = subparsers.add_parser(
         "show-config",

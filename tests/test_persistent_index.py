@@ -1,0 +1,160 @@
+import mmap
+
+import numpy as np
+import pytest
+import torch
+
+from tgengine.core.dataset import TemporalDataset
+from tgengine.core.storage.host_history import HostIndexedHistory
+from tgengine.core.storage.indexed_history import IndexedHistory
+from tgengine.core.storage.persistent_index import PersistentIndex, write_index
+
+
+def dataset():
+    times = (torch.arange(800, dtype=torch.float64) // 3) * 0.25
+    src = torch.arange(800) % 7
+    dst = torch.zeros_like(src)
+    feat = torch.arange(1600, dtype=torch.int64).reshape(-1, 2).remainder(100).to(torch.int8)
+    return TemporalDataset(src, dst, times, feat, None, 8, 800, 600, 700,
+                           edge_feature_scale=0.125)
+
+
+def assert_neighbors(actual, expected):
+    for key in vars(expected):
+        value = getattr(expected, key)
+        if value is not None:
+            torch.testing.assert_close(getattr(actual, key), value, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(
+    not torch.cuda.is_available(), reason="requires CUDA"))])
+def test_persistent_host_and_device_index_match(tmp_path, device):
+    ds = dataset()
+    path = tmp_path / "index"
+    write_index(path, ds, 17, name="fixture")
+    stored = PersistentIndex(path, expected_dataset="fixture")
+    torch.testing.assert_close(stored.arrays["training_destinations"], ds.dst[:ds.train_end].unique())
+    ref_train, ref_full, ref_batches = IndexedHistory.from_dataset(ds, 17, 2, device)
+    host_train, host_full, host_batches = HostIndexedHistory.from_dataset(
+        stored.dataset, 17, 2, device, stored_index=stored.layout, block_times=stored.block_times,
+        edge_feature_device="cpu", host_feature_transfer="unique",
+    )
+    assert host_full.table[0].device.type == "cpu"
+    nodes = torch.tensor([0, 0, 0, 1, 4, 7, -1, 9], device=device)
+    times = torch.tensor([0, 27, 59.75, 8., 39., 2., 9., 9.], dtype=torch.float64, device=device)
+    for host, ref in ((host_train, ref_train), (host_full, ref_full)):
+        for k in (0, 7, 260):
+            assert_neighbors(host.recent(nodes, times, k), ref.recent(nodes.clamp_max(7), times, k))
+        assert_neighbors(host.recent_2hop(nodes, times, 8, 3), ref.recent_2hop(nodes, times, 8, 3))
+        args = (nodes, times, (0., 2.5, 60.))
+        actual = host.window_aggregates(*args, partners=nodes)
+        expected = ref.window_aggregates(*args, partners=nodes)
+        for key in vars(expected):
+            torch.testing.assert_close(getattr(actual, key), getattr(expected, key), rtol=0, atol=0)
+        torch.testing.assert_close(host.sample_window(nodes, times, 25, 20),
+                                   ref.sample_window(nodes, times, 25, 20))
+        query_generator = torch.Generator(device=device).manual_seed(5)
+        sample = host.sample_window(nodes, times, 25, 20, strategy="uniform", generator=query_generator)
+        query_generator.manual_seed(5)
+        torch.testing.assert_close(sample, host.sample_window(nodes, times, 25, 20, strategy="uniform",
+                                                               generator=query_generator))
+        if device == "cpu":
+            query_generator.manual_seed(5)
+            torch.testing.assert_close(sample, ref.sample_window(nodes, times, 25, 20, strategy="uniform",
+                                                                  generator=query_generator))
+        selected = host.neighbors_from_rows(nodes, sample)
+        delta = times[:, None] - selected.timestamps
+        assert ((delta[selected.mask] > 0) & (delta[selected.mask] <= 25)).all()
+    for got, want in zip(host_batches, ref_batches, strict=True):
+        torch.testing.assert_close(got[0].src, want[0].src)
+        torch.testing.assert_close(got[-1].edge_feat, want[-1].edge_feat)
+
+
+def test_persistent_index_preserves_separate_train_layout(tmp_path):
+    ds = dataset()
+    ds.inductive_edges = dict(src=torch.tensor([0, 1]), dst=torch.tensor([5, 0]),
+                              time=torch.tensor([0., 100.], dtype=torch.float64),
+                              edge_feat=torch.ones((2, 2), dtype=torch.int8), edge_feature_scale=0.125)
+    path = tmp_path / "index"
+    write_index(path, ds, 9, name="fixture")
+    with pytest.raises(FileExistsError):
+        write_index(path, ds, 9)
+    with pytest.raises(ValueError, match="expected"):
+        PersistentIndex(path, expected_dataset="other")
+    stored = PersistentIndex(path)
+    train, full, _ = HostIndexedHistory.from_dataset(
+        stored.dataset, 11, 2, "cpu", stored_index=stored.layout, block_times=stored.block_times)
+    ref_train, ref_full, _ = IndexedHistory.from_dataset(ds, 9, 2, "cpu")
+    for host, ref in ((train, ref_train), (full, ref_full)):
+        nodes = torch.tensor([0, 1])
+        times = torch.tensor([27., 106.])
+        assert_neighbors(host.recent(nodes, times, 99), ref.recent(nodes, times, 99))
+    mapped = np.load(path / "edge_feat.npy", mmap_mode="r")
+    assert mapped.shape == (802, 2)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+@pytest.mark.parametrize("policy", ["fixed", "joint"])
+def test_bounded_extent_cache_matches_uncached_host_history(policy):
+    ds = dataset()
+    _, graph, _ = HostIndexedHistory.from_dataset(ds, 17, 2, "cuda", edge_feature_device="cpu")
+    nodes = torch.tensor([0, 0], device="cuda")
+    times = torch.tensor([120.5, 131.0], device="cuda")
+    expected = graph.recent(nodes, times, 400)
+    budget = 32768
+    graph.configure_extent_cache(budget, policy)
+    for _ in range(4):
+        assert_neighbors(graph.recent(nodes, times, 400), expected)
+    stats = graph.extent_cache.stats
+    assert 0 < stats["peak_live_cache_bytes"] <= budget
+    assert stats["topology_hit_rows"] and stats["features_hit_rows"]
+
+
+def test_load_from_training_config_does_not_reload_dataset(tmp_path, monkeypatch):
+    from tgengine.engine import Engine
+    from tgengine.run import train_from_config
+
+    path = tmp_path / "index"
+    write_index(path, dataset(), 17, name="fixture", data_options={
+        "load_eval_negatives": False, "edge_feature_dtype": "int8", "edge_feature_scale": 0.125,
+    })
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("Loading a stored index must not access the source dataset")
+
+    def train(self):
+        assert self.graph.uses_host_topology
+        assert self.train_batches[0].edge_feat.shape == (17, 2)
+        return {"ap": 1.0}
+
+    monkeypatch.setattr("tgengine.core.dataset.load_dataset", forbidden)
+    monkeypatch.setattr(Engine, "train", train)
+    assert train_from_config({
+        "data": {"dataset": "fixture", "index_path": str(path), "topology_device": "cpu",
+                 "edge_feature_dtype": "int8", "edge_feature_scale": 0.125},
+        "training": {"device": "cpu", "batch_size": 17},
+        "model": {"name": "graphmixer", "d_edge": 2},
+        "eval": {"name": "ap"},
+    }) == {"ap": 1.0}
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+def test_sparse_extent_demand_reads_only_selected_rows():
+    from tgengine.core.storage.extent_cache import ExtentCache
+
+    values = torch.arange(1024, dtype=torch.float64)
+    rows = torch.tensor([7, 260, 519, 901])
+    cache = ExtentCache("cuda", 16384, "joint")
+    (output,) = cache.read("topology", (values,), rows)
+    torch.testing.assert_close(output.cpu(), values[rows])
+    assert cache.stats["uploaded_bytes"] == len(rows) * values.element_size()
+    assert cache.stats["topology_refills"] == 0
+
+
+@pytest.mark.skipif(not hasattr(mmap.mmap, "madvise"), reason="requires mmap advice")
+def test_random_io_advice_keeps_event_rows_identical(tmp_path):
+    write_index(tmp_path / "index", dataset(), 17)
+    normal = PersistentIndex(tmp_path / "index")
+    random_access = PersistentIndex(tmp_path / "index", io_advice="random")
+    for key in normal.arrays:
+        torch.testing.assert_close(normal.arrays[key], random_access.arrays[key])

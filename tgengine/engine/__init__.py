@@ -176,7 +176,7 @@ class Engine:
 
         adaptive_host = (
             config.async_pipeline == "auto" and config.device.startswith("cuda")
-            and isinstance(graph, IndexedHistory) and graph.uses_host_edge_features
+            and isinstance(graph, IndexedHistory) and (graph.uses_host_edge_features or graph.uses_host_topology)
             and isinstance(train_batches, EventBatches) and not config.distributed
         )
         self.prefetch_schedule = PrefetchSchedule() if adaptive_host else None
@@ -190,7 +190,7 @@ class Engine:
         )
         self._prepared_replay_batches = (
             can_replay and torch.device(config.device).type == "cuda" and graph.device.type == "cuda"
-            and isinstance(graph, IndexedHistory) and graph.uses_host_edge_features and graph._frozen
+            and isinstance(graph, IndexedHistory) and (graph.uses_host_edge_features or graph.uses_host_topology) and graph._frozen
         )
         self._replay_batches = self._prepared_replay_batches or (
             can_replay and graph.supports_topology_replay and not use_prefetch
@@ -656,7 +656,7 @@ class Engine:
         host_prefetch = (
             self.async_pipeline is not None
             and isinstance(self.graph, IndexedHistory)
-            and self.graph.uses_host_edge_features
+            and (self.graph.uses_host_edge_features or self.graph.uses_host_topology)
         )
         ordered_negatives = (self.async_pipeline is not None and isinstance(self.neg_strategy, HistoricalNegative)
                              and self.neg_strategy.num_negatives > 1)
@@ -766,7 +766,7 @@ class Engine:
             start = stop
 
     def _train_epoch_sync(self, prefetch: Optional[AsyncDataPipeline] = None) -> float:
-        host_features = isinstance(self.graph, IndexedHistory) and self.graph.uses_host_edge_features
+        host_features = isinstance(self.graph, IndexedHistory) and (self.graph.uses_host_edge_features or self.graph.uses_host_topology)
         total_loss = torch.zeros((), dtype=torch.float64, device=self.graph.device) if host_features else 0.0
         replay = None
         if self._prepared_replay_batches:

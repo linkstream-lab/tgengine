@@ -85,6 +85,8 @@ def _lower_bound_reference(rows, timestamps, lo, hi, cutoffs):
 
 
 def _bounds_reference(graph, nodes, times, widths):
+    if graph.uses_host_topology:
+        return graph._window_bounds_host(nodes, times, widths)
     if not graph.rows.numel():
         upper = nodes.new_zeros(nodes.shape, dtype=torch.int64)
         return upper.new_zeros((nodes.numel(), len(widths))), upper

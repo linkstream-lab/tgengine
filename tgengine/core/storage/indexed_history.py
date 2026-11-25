@@ -17,8 +17,9 @@ from .temporal_graph import TemporalGraph
 
 class EventBatches(Sequence):
     def __init__(self, table, start, end, size, width, indices=None, negatives=None, node_features=None,
-                 edge_feature_scale=None, node_feature_scale=None):
+                 edge_feature_scale=None, node_feature_scale=None, device=None):
         self.table = table
+        self.device = table[0].device if device is None else torch.device(device)
         self._load_current_features = True
         self.node_feature_scale = node_feature_scale
         self.node_features = node_features
@@ -42,16 +43,17 @@ class EventBatches(Sequence):
             return view
         first = self.start + self.indices[index] * self.size
         sl = slice(first, min(self.end, first + self.size))
-        src, dst, time, features = self.table
+        src, dst, time = (column[sl].to(self.device) for column in self.table[:3])
+        features = self.table[3]
         neg = None if self.negatives is None else self.negatives[self.indices[index]]
-        node_feat = self.node_features[src[sl]] if self.node_features is not None else None
+        node_feat = self.node_features[src] if self.node_features is not None else None
         if self.node_feature_scale is not None:
             node_feat = decode_features(node_feat, self.node_feature_scale)
         edge_feat = None
         if self._load_current_features:
             edge_feat = _pad_features(decode_features(features[sl].to(src.device), self.edge_feature_scale),
                                       self.width)
-        return RawBatch(src[sl], dst[sl], time[sl], edge_feat,
+        return RawBatch(src, dst, time, edge_feat,
                         neg=neg, node_feat=node_feat)
 
     def without_current_edge_features(self):
@@ -69,7 +71,7 @@ class EventBatches(Sequence):
         for i in self.indices:
             first = self.start + i * self.size
             sl = slice(first, min(self.end, first + self.size))
-            sampled.negatives[i] = strategy.sample(src[sl], dst[sl], times[sl], graph, None)
+            sampled.negatives[i] = strategy.sample(src[sl].to(self.device), dst[sl].to(self.device), times[sl].to(self.device), graph, None)
         return sampled
 
 
@@ -96,41 +98,49 @@ def _transfer_feature_rows(features, rows, device):
         return torch.index_select(features, 0, rows).to(device, non_blocking=True)
 
     shape = (rows.numel(), features.shape[1])
-    packed = torch.empty(shape, dtype=features.dtype, device="cpu", pin_memory=True)
     chunk_bytes = 2 * 1024**2
-    if packed.nbytes <= chunk_bytes:
+    row_bytes = shape[1] * features.element_size()
+    if shape[0] * row_bytes <= chunk_bytes:
+        packed = torch.empty(shape, dtype=features.dtype, device="cpu", pin_memory=True)
         torch.index_select(features, 0, rows, out=packed)
         return packed.to(device, non_blocking=True)
 
-    chunk_rows = max(1, chunk_bytes // (packed.size(1) * packed.element_size()))
+    chunk_rows = max(1, chunk_bytes // row_bytes)
     output = torch.empty(shape, dtype=features.dtype, device=device)
+    packed = torch.empty((chunk_rows, shape[1]), dtype=features.dtype, device="cpu", pin_memory=True)
+    stream = torch.cuda.current_stream(device)
     for start in range(0, len(rows), chunk_rows):
-        block = slice(start, start + chunk_rows)
-        torch.index_select(features, 0, rows[block], out=packed[block])
-        output[block].copy_(packed[block], non_blocking=True)
+        block = slice(start, min(start + chunk_rows, len(rows)))
+        staging = packed[:block.stop - start]
+        torch.index_select(features, 0, rows[block], out=staging)
+        output[block].copy_(staging, non_blocking=True)
+        if block.stop < len(rows):
+            stream.synchronize()
     return output
 
 
 def _unique_host_features(features, event_rows, mask, width, scale, cache):
+    device = mask.device
     rows, inverse = torch.unique(event_rows, sorted=True, return_inverse=True)
     host_rows = rows.cpu()
+    inverse = inverse.to(device)
     padding = host_rows.numel() > 0 and host_rows[0].item() == -1
     host_rows = host_rows[int(padding):]
     if cache is not None and cache.nbytes:
         cached = cache.lookup(features, host_rows, inverse, width, padding, scale,
-                              _transfer_feature_rows, device_rows=rows[int(padding):])
+                              _transfer_feature_rows, device_rows=rows[int(padding):].to(device))
         if cached is not None:
             return cached
     unpack_int8 = kernels.unpack_int8_host_features if scale is not None and kernels.HAS_TRITON else None
     if unpack_int8 is not None:
         if not host_rows.numel():
-            return features.new_zeros((*event_rows.shape, width), dtype=torch.float32, device=event_rows.device)
-        packed = _transfer_feature_rows(features, host_rows, event_rows.device)
+            return features.new_zeros((*event_rows.shape, width), dtype=torch.float32, device=device)
+        packed = _transfer_feature_rows(features, host_rows, device)
         return unpack_int8(packed, inverse, width, padding, scale)
     if not host_rows.numel() and not features.requires_grad:
-        values = features.new_zeros((*event_rows.shape, features.shape[1]), device=event_rows.device)
+        values = features.new_zeros((*event_rows.shape, features.shape[1]), device=device)
     else:
-        packed = _transfer_feature_rows(features, host_rows, event_rows.device)
+        packed = _transfer_feature_rows(features, host_rows, device)
         if packed.size(0) == 0:
             # Empty index_select preserves the gradient connection when the whole query is padded.
             values = packed.new_zeros((*event_rows.shape, features.shape[1])) + packed.sum()
@@ -175,11 +185,62 @@ def _event_table(ds, scale):
                  for main, held_out in zip(table, (extra_src, extra_dst, extra_time, extra_features), strict=True))
 
 
+def build_index_arrays(ds, batch_size, scale):
+    table = _event_table(ds, scale)
+    num_events = table[0].numel()
+    src, dst, ts = (col.numpy() for col in table[:3])
+    chronological = bool(np.all(ts[1:ds.num_edges] >= ts[:ds.num_edges - 1]))
+    dtype = _offset_dtype(num_events)
+    num_relations = 2 * num_events
+    nodes = np.empty(num_relations, dtype=src.dtype)
+    rows = np.empty(nodes.shape, dtype=dtype)
+    bounds = (0, ds.train_end, ds.val_end, ds.num_edges)
+    for start, end in zip(bounds, bounds[1:]):
+        for first in range(start, end, batch_size * 512):
+            last = min(end, first + batch_size * 512)
+            i = np.arange(last - first)
+            new_group = i % batch_size == 0
+            if chronological:
+                # Splitting monotonic batches at timestamp boundaries preserves the stable tie order.
+                new_group[1:] |= ts[first + 1:last] != ts[first:last - 1]
+            starts = np.flatnonzero(new_group)
+            ends = np.append(starts[1:], len(i))
+            sizes = ends - starts
+            left = 2 * first + i + np.repeat(starts, sizes)
+            right = left + np.repeat(sizes, sizes)
+            nodes[left], nodes[right] = src[first:last], dst[first:last]
+            rows[left] = rows[right] = i + first
+    offset_dtype = _offset_dtype(num_relations)
+    train_size = 2 * ds.train_end
+    train_nodes = nodes[:train_size]
+    train_counts = np.bincount(train_nodes, minlength=ds.num_nodes).astype(offset_dtype, copy=False)
+    train_offsets = train_rows = None
+    if num_events > ds.num_edges:
+        # The eval graph appends all held-out edges as a single batch before stable time sorting.
+        split = ds.num_edges + num_events
+        nodes[2 * ds.num_edges:split], nodes[split:] = src[ds.num_edges:], dst[ds.num_edges:]
+        rows[2 * ds.num_edges:split] = rows[split:] = np.arange(ds.num_edges, num_events, dtype=dtype)
+    if not chronological or num_events > ds.num_edges:
+        order = np.lexsort((ts[rows], nodes))
+        train_offsets = torch.from_numpy(_history_offsets(train_counts, offset_dtype))
+        train_order = (
+            train_nodes.argsort(kind="stable") if chronological
+            else np.lexsort((ts[rows[:train_size]], train_nodes))
+        )
+        train_rows = torch.from_numpy(rows[train_order])
+    else:
+        order = nodes.argsort(kind="stable")
+    offsets = _history_offsets(np.bincount(nodes, minlength=ds.num_nodes), offset_dtype)
+    offsets = torch.from_numpy(offsets)
+    rows = torch.from_numpy(rows[order])
+    return table, offsets, rows, torch.from_numpy(train_counts), train_offsets, train_rows
+
+
 class IndexedHistory(TemporalGraph):
     @classmethod
     def from_dataset(cls, ds, batch_size, width, device, *, edge_feature_device="device",
                      edge_feature_scale=None, training_reserve_bytes=0, host_feature_transfer="dense",
-                     host_feature_cache_bytes=0):
+                     host_feature_cache_bytes=0, stored_index=None):
         if ds.node_labels is not None or ds.edge_labels is not None:
             raise ValueError("Indexed history requires contiguous unlabeled event splits")
         if width < ds.edge_feat_dim or (ds.edge_feat is None and width != 0):
@@ -204,60 +265,20 @@ class IndexedHistory(TemporalGraph):
         if not ds.num_edges:
             raise ValueError("Indexed history requires nonempty events")
         graph = cls(ds.num_nodes, width, device)
-        table = _event_table(ds, edge_feature_scale)
+        layout = build_index_arrays(ds, batch_size, edge_feature_scale) if stored_index is None else stored_index
+        table, offsets, rows, counts, train_offsets, train_rows = layout
+        if stored_index is not None and table[0].numel() < ds.num_edges:
+            raise ValueError("Stored index has fewer events than the dataset")
         num_events = table[0].numel()
-        src, dst, ts = (col.numpy() for col in table[:3])
-        chronological = bool(np.all(ts[1:ds.num_edges] >= ts[:ds.num_edges - 1]))
-        dtype = _offset_dtype(num_events)
-        num_relations = 2 * num_events
-        nodes = np.empty(num_relations, dtype=src.dtype)
-        rows = np.empty(nodes.shape, dtype=dtype)
-        bounds = (0, ds.train_end, ds.val_end, ds.num_edges)
-        for start, end in zip(bounds, bounds[1:]):
-            for first in range(start, end, batch_size * 512):
-                last = min(end, first + batch_size * 512)
-                i = np.arange(last - first)
-                new_group = i % batch_size == 0
-                if chronological:
-                    # Splitting monotonic batches at timestamp boundaries preserves the stable tie order.
-                    new_group[1:] |= ts[first + 1:last] != ts[first:last - 1]
-                starts = np.flatnonzero(new_group)
-                ends = np.append(starts[1:], len(i))
-                sizes = ends - starts
-                left = 2 * first + i + np.repeat(starts, sizes)
-                right = left + np.repeat(sizes, sizes)
-                nodes[left], nodes[right] = src[first:last], dst[first:last]
-                rows[left] = rows[right] = i + first
-        offset_dtype = _offset_dtype(num_relations)
-        train_size = 2 * ds.train_end
-        train_nodes = nodes[:train_size]
-        train_counts = np.bincount(train_nodes, minlength=ds.num_nodes).astype(offset_dtype, copy=False)
-        train_offsets = train_rows = None
-        if num_events > ds.num_edges:
-            # The eval graph appends all held-out edges as a single batch before stable time sorting.
-            split = ds.num_edges + num_events
-            nodes[2 * ds.num_edges:split], nodes[split:] = src[ds.num_edges:], dst[ds.num_edges:]
-            rows[2 * ds.num_edges:split] = rows[split:] = np.arange(ds.num_edges, num_events, dtype=dtype)
-        if not chronological or num_events > ds.num_edges:
-            order = np.lexsort((ts[rows], nodes))
-            train_offsets = torch.from_numpy(_history_offsets(train_counts, offset_dtype)).to(device)
-            if train_size:
-                train_order = (
-                    train_nodes.argsort(kind="stable") if chronological
-                    else np.lexsort((ts[rows[:train_size]], train_nodes))
-                )
-                train_rows = torch.from_numpy(rows[train_order]).to(device)
-        else:
-            order = nodes.argsort(kind="stable")
-        offsets = _history_offsets(np.bincount(nodes, minlength=ds.num_nodes), offset_dtype)
-        graph._offsets = torch.from_numpy(offsets).to(device)
-        graph.rows = torch.from_numpy(rows[order]).to(device)
-        topology = tuple(col.to(device) for col in table[:3])
-        counts = torch.from_numpy(train_counts).to(device)
+        index_device = "cpu" if graph.uses_host_topology else graph.device
+        graph._offsets = offsets.to(index_device)
+        graph.rows = rows.to(index_device)
+        topology = tuple(col.to(index_device) for col in table[:3])
+        counts = counts.to(index_device)
         node_features = ds.node_feat.to(device) if ds.node_feat is not None else None
         graph.edge_feature_scale = edge_feature_scale
         graph.host_feature_transfer = host_feature_transfer
-        graph.table = (*topology, _place_features(table[3], topology[0].device,
+        graph.table = (*topology, _place_features(table[3], graph.device,
                                                 edge_feature_device, training_reserve_bytes))
         graph._host_cache_enabled = True
         graph._host_feature_cache = HostFeatureCache()
@@ -269,13 +290,17 @@ class IndexedHistory(TemporalGraph):
         train._num_edges = ds.train_end
         train.counts = counts
         if train_offsets is not None:
-            train._offsets = train_offsets
+            train._offsets = train_offsets.to(index_device)
         if train_rows is not None:
-            train.rows = train_rows
+            train.rows = train_rows.to(index_device)
+        bounds = (0, ds.train_end, ds.val_end, ds.num_edges)
         batches = [EventBatches(graph.table, a, b, batch_size, width, node_features=node_features,
-                                edge_feature_scale=edge_feature_scale, node_feature_scale=ds.node_feature_scale)
+                                edge_feature_scale=edge_feature_scale, node_feature_scale=ds.node_feature_scale,
+                                device=graph.device)
                    for a, b in zip(bounds, bounds[1:])]
         return train, graph, batches
+
+    uses_host_topology = False
 
     @property
     def uses_host_edge_features(self):
@@ -289,7 +314,7 @@ class IndexedHistory(TemporalGraph):
                 raise ValueError(f"{name} must be a nonnegative integer")
         budget = budget_bytes if self.host_feature_transfer == "unique" else 0
         self._host_cache_enabled = True
-        self._host_feature_cache.configure(self.table[3], self.table[0].device, budget,
+        self._host_feature_cache.configure(self.table[3], self.device, budget,
                                            training_reserve_bytes)
 
     @property
@@ -316,6 +341,8 @@ class IndexedHistory(TemporalGraph):
         raise RuntimeError("Indexed history is immutable")
 
     def has_history(self, nodes, times):
+        if not self.rows.numel():
+            return torch.zeros_like(nodes, dtype=torch.bool)
         valid = (nodes >= 0) & (nodes < self.num_nodes)
         ids = nodes.long().clamp(0, self.num_nodes - 1)
         starts = self._offsets[ids].long()
@@ -362,6 +389,10 @@ class IndexedHistory(TemporalGraph):
     def recent(self, nodes, times, k, *, include_edge_feat=True):
         _, _, event_time, features = self.table
         width = self.edge_feat_dim if include_edge_feat else 0
+        if not self.rows.numel():
+            result = self._empty_neighbor_data(nodes.numel(), k, nodes.device, width)
+            result.timestamps = result.timestamps.to(event_time.dtype)
+            return result
         if (nodes.is_cuda and kernels.HAS_TRITON and features.device == nodes.device
                 and 0 < k <= 1024 and not features.requires_grad):
             fused_scale = self.edge_feature_scale if width and features.dtype == torch.int8 else None

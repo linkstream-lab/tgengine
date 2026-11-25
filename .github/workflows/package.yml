@@ -75,4 +75,4 @@ jobs:
           for source in ("temporal_sample.cu", "window_aggregates.cu"):
               assert (Path(tgengine.__file__).parent / "core/csrc" / source).is_file()
           PY
-          python -m pytest --import-mode=importlib -q "$GITHUB_WORKSPACE"/tests/{test_training_entrypoints,test_edge_feature_encoding,test_prefetch_schedule,test_time_windows,test_multi_historical}.py
+          python -m pytest --import-mode=importlib -q "$GITHUB_WORKSPACE"/tests/{test_training_entrypoints,test_edge_feature_encoding,test_prefetch_schedule,test_time_windows,test_multi_historical,test_persistent_index}.py
