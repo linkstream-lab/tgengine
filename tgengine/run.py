@@ -139,7 +139,9 @@ def train_from_config(cfg: dict) -> dict[str, float]:
     from tgengine.core.storage.edge_encoding import validate_edge_feature_encoding
     from tgengine.core.storage.temporal_graph import TemporalGraph
     from tgengine.engine import Engine, TrainConfig
-    from tgengine.engine.feature_placement import auto_host_transfer, configure_feature_cache, training_reserve
+    from tgengine.engine.feature_placement import (
+        auto_host_transfer, configure_feature_cache, topology_fits_cuda, training_reserve,
+    )
 
     _check_keys("config", cfg, {"data", "model", "training", "negative_sampling", "sampling", "eval"})
     for section, options in cfg.items():
@@ -167,17 +169,19 @@ def train_from_config(cfg: dict) -> dict[str, float]:
     stored = data_cfg.get("index_path")
     if "index_io_advice" in data_cfg and stored is None:
         raise ValueError("data.index_io_advice requires data.index_path")
-    topology_device = data_cfg.get("topology_device", "device")
-    if topology_device not in ("device", "cpu"):
-        raise ValueError("data.topology_device must be device or cpu")
+    topology_device = data_cfg.get("topology_device", "auto")
+    if topology_device not in ("auto", "device", "cpu"):
+        raise ValueError("data.topology_device must be auto, device or cpu")
     storage_mib = data_cfg.get("storage_cache_mib", 0)
     storage_policy = data_cfg.get("storage_cache_policy", "joint")
     if type(storage_mib) not in (int, float) or not math.isfinite(storage_mib) or storage_mib < 0:
         raise ValueError("data.storage_cache_mib must be a finite nonnegative number")
     if storage_policy not in ("fixed", "joint"):
         raise ValueError("data.storage_cache_policy must be fixed or joint")
-    if storage_mib and topology_device != "cpu":
-        raise ValueError("data.storage_cache_mib requires data.topology_device=cpu")
+    if storage_mib and topology_device == "device":
+        raise ValueError("data.storage_cache_mib requires host topology")
+    if storage_mib:
+        topology_device = "cpu"
     feature_device = data_cfg.get("edge_feature_device", "auto")
     if feature_device not in ("auto", "device", "cpu"):
         raise ValueError("data.edge_feature_device must be 'auto', 'device' or 'cpu'")
@@ -296,11 +300,11 @@ def train_from_config(cfg: dict) -> dict[str, float]:
     print(f"Model: {name}, K={k}, parameters={sum(p.numel() for p in model.parameters()):,}")
     eval_graph = None
     cache_trial = None
-    indexable = (ds.edge_feat is not None and ds.num_edges > 0
-                 and ds.node_labels is None and ds.edge_labels is None)
+    indexable = ds.num_edges > 0 and ds.node_labels is None and ds.edge_labels is None
     needs_window_index = bool(model.gather_spec.time_windows or model.gather_spec.neighbors.window is not None)
     indexed = (stored is not None or topology_device == "cpu" or needs_window_index or columns is not None or feature_device != "auto" or
-               (indexable and (using_cuda or scale is not None or "edge_feature_device" in data_cfg)))
+               (indexable and ds.edge_feat is not None and
+                (using_cuda or scale is not None or "edge_feature_device" in data_cfg)))
     if not indexed:
         if scale is not None and feature_device == "auto":
             print("This split uses decoded event batches and the standard history graph.")
@@ -310,25 +314,35 @@ def train_from_config(cfg: dict) -> dict[str, float]:
         graph = TemporalGraph(ds.num_nodes, edge_feat_dim=ds.edge_feat_dim, device=device)
         batches = [ds.get_batches(split, batch_size, device) for split in ("train", "val", "test")]
     else:
-        from tgengine.core.storage.indexed_history import IndexedHistory
-        graph_class = IndexedHistory
-        storage_args = {} if stored is None else {"stored_index": stored.layout}
-        if topology_device == "cpu":
-            from tgengine.core.storage.host_history import HostIndexedHistory
-            graph_class = HostIndexedHistory
-            if stored is not None:
-                storage_args["block_times"] = stored.block_times
-                storage_args["adjacency_pages"] = stored.adjacency_pages
+        from tgengine.core.storage.indexed_history import IndexedHistory, build_index_arrays
+
         graph_width = ds.edge_feat_dim if compact else width
         model.to(device)
-        needs_reserve = using_cuda and feature_device != "device"
+        auto_topology = using_cuda and topology_device == "auto" and indexable
+        needs_reserve = using_cuda and (feature_device != "device" or auto_topology)
         reserve_bytes = training_reserve(model, model_cfg, config, graph_width, reserve) if needs_reserve else 0
-        host_transfer = "dense" if transfer == "auto" else transfer
-        graph, eval_graph, batches = graph_class.from_dataset(
-            ds, batch_size, graph_width, device, edge_feature_device=feature_device,
-            edge_feature_scale=scale, training_reserve_bytes=reserve_bytes,
-            host_feature_transfer=host_transfer, **storage_args,
-        )
+        layout = stored.layout if stored is not None else None
+        if auto_topology:
+            if layout is None:
+                layout = build_index_arrays(ds, batch_size, scale)
+            topology_device = "device" if topology_fits_cuda(layout, ds, device, reserve_bytes, feature_device) else "cpu"
+
+        history_args = dict(edge_feature_device=feature_device, edge_feature_scale=scale,
+                            training_reserve_bytes=reserve_bytes, stored_index=layout,
+                            host_feature_transfer="dense" if transfer == "auto" else transfer)
+        if topology_device != "cpu":
+            try:
+                graph, eval_graph, batches = IndexedHistory.from_dataset(ds, batch_size, graph_width, device, **history_args)
+            except torch.OutOfMemoryError:
+                if not auto_topology:
+                    raise
+                topology_device = "cpu"
+        if topology_device == "cpu":
+            from tgengine.core.storage.host_history import HostIndexedHistory
+
+            if stored is not None:
+                history_args.update(block_times=stored.block_times, adjacency_pages=stored.adjacency_pages)
+            graph, eval_graph, batches = HostIndexedHistory.from_dataset(ds, batch_size, graph_width, device, **history_args)
         if using_cuda:
             on_host = graph.uses_host_edge_features
             pool = neg_strategy.valid_dst_nodes if neg_name == "random" else None

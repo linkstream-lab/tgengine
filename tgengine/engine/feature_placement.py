@@ -71,6 +71,15 @@ def training_reserve(model, model_cfg, config, width, override):
     )
 
 
+def topology_fits_cuda(layout, dataset, device, reserve, feature_device):
+    table, *topology = layout
+    required = sum(value.nbytes for value in (*table[:3], *topology, dataset.node_feat) if value is not None)
+    if feature_device == "device":
+        required += table[3].nbytes
+    free, _ = torch.cuda.mem_get_info(device)
+    return required + reserve <= free
+
+
 def _query_batch(graph, batches, spec, pool, rng, idx):
     src, dst, times, _ = graph.table
     start = batches.start + batches.indices[idx] * batches.size

@@ -1,14 +1,14 @@
 # Storage for large temporal graphs
 
-TGEngine's indexed history uses one event table and one adjacency reference for each endpoint incidence. Sampling reads the references first, then gathers the selected feature rows. On CUDA, the temporal index and event topology are placed on the training device. The edge feature table can stay in host memory.
+Use the normal `tgengine train` command. On CUDA, TGEngine keeps indexed topology on the GPU when it fits after reserving training memory and uses host-backed topology otherwise. If automatic CUDA placement runs out of memory during setup, TGEngine retries with host topology and keeps the model on the GPU. Edge features are placed separately. A reusable disk snapshot is optional.
 
-## Choose placement
+## Override automatic placement
 
 | What fits | Configuration |
 |---|---|
 | Topology, features, and training fit in GPU memory | Use the default `data.edge_feature_device=auto` or select `device` to require device placement. |
-| Topology and training fit, with little room for features | Select `data.edge_feature_device=cpu` to force host-backed edge features. Keep `training.async_pipeline=auto` to compare synchronous preparation and prefetch on eligible runs. |
-| Topology is a substantial part of peak GPU allocation | Budget topology separately. Use `data.topology_device=cpu` to keep indexed adjacency and event columns on the host. Pair it with a persistent index when rebuilding or loading from CSV is expensive. |
+| Require host-backed edge features | Set `data.edge_feature_device=cpu`. With `training.async_pipeline=auto`, TGEngine compares synchronous preparation and prefetch on eligible runs. |
+| Require host-backed or GPU-resident topology | Set `data.topology_device=cpu` or `data.topology_device=device`. The default `auto` uses the available training budget. |
 
 Choose the number of edge feature columns the model actually uses before sizing the table. In `auto` mode, the loader can store INT8 when the source values pass its reconstruction checks. An explicit scale is part of the data's encoding. Set `data.edge_feature_dtype=float32` to retain FP32 features. Set model compute precision separately with `training.amp_dtype`. See the [first GPU run guide](getting_started.md#large-histories-int8-edge-features-and-bf16) for a YAML example.
 
@@ -37,8 +37,7 @@ Build a LinkStream Index snapshot once with the same dataset, feature columns, e
 
 ```bash
 tgengine build-index your-config.yaml indexes/my-graph
-tgengine train your-config.yaml data.index_path=indexes/my-graph \
-  data.topology_device=cpu data.edge_feature_device=cpu training.async_pipeline=auto
+tgengine train your-config.yaml data.index_path=indexes/my-graph
 ```
 
 The index retains event rows, original timestamp precision, adjacency order, and the split views. A retry uses a new directory. The writer publishes a complete snapshot directory after construction succeeds. Change input data, feature selection, or the stored candidate protocol by building another index. The loader maps the arrays as copy-on-write files and can read them on demand from NVMe. Linux users can compare the default page-cache policy with `data.index_io_advice=random` to disable mapping read-ahead for event and adjacency arrays. The current builder uses in-memory sorting. Size host RAM for index construction separately from runtime.

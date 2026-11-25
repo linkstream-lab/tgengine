@@ -169,6 +169,46 @@ def test_load_from_training_config_does_not_reload_dataset(tmp_path, monkeypatch
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+@pytest.mark.parametrize("scenario", ["fits", "low_budget", "placement_oom"])
+def test_training_places_topology_automatically(tmp_path, monkeypatch, scenario):
+    from tgengine.engine import Engine
+    from tgengine.run import train_from_config
+
+    data = {"dataset": "fixture", "edge_feature_device": "cpu", "training_reserve_gib": 0}
+    if scenario == "low_budget":
+        path = tmp_path / "paged"
+        write_index(path, dataset(), 17, index_layout="paged", name="fixture")
+        data["index_path"] = str(path)
+        monkeypatch.setattr(torch.cuda, "mem_get_info", lambda device: (0, 0))
+    else:
+        monkeypatch.setattr("tgengine.core.dataset.load_dataset", lambda *args, **kwargs: dataset())
+    if scenario == "placement_oom":
+        original = IndexedHistory.from_dataset.__func__
+
+        def from_dataset(cls, *args, **kwargs):
+            if cls is IndexedHistory:
+                raise torch.OutOfMemoryError("injected CUDA topology placement failure")
+            return original(cls, *args, **kwargs)
+
+        monkeypatch.setattr(IndexedHistory, "from_dataset", classmethod(from_dataset))
+
+    def train(self):
+        assert self.graph.device.type == "cuda"
+        assert self.graph.uses_host_topology == (scenario != "fits")
+        if scenario == "low_budget":
+            assert self.graph._adjacency_pages is not None
+        return {"ap": 1.0}
+
+    monkeypatch.setattr(Engine, "train", train)
+    assert train_from_config({
+        "data": data,
+        "training": {"device": "cuda", "batch_size": 17},
+        "model": {"name": "graphmixer", "d_edge": 2},
+        "eval": {"name": "ap"},
+    }) == {"ap": 1.0}
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
 def test_sparse_extent_demand_reads_only_selected_rows():
     from tgengine.core.storage.extent_cache import ExtentCache
 
