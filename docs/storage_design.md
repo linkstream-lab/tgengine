@@ -62,6 +62,8 @@ Host topology reduced allocated GPU memory by about 97% at K=256 and incurred ab
 
 With an explicit **768 MiB PyTorch allocator cap**, resident topology failed during setup, while the host-backed path completed the 24 measured steps at **14.68 ms p50**. With cold-page eviction requested and the same cap, a separate prefetch window read about **1,078 MiB** from NVMe for about **76 MiB** of resolved topology and feature output. That ratio includes index probes and filesystem read-ahead. Cold-cache hints are advisory. These are training windows, not runs to convergence.
 
+Two additional cold trials compared normal read-ahead with random-access mapping advice in alternating order. Random advice reduced physical training-window reads from **1,197–1,198 MiB** to **840 MiB**. Step p50 increased from **43–45 ms** to **104–108 ms**, and p95 increased from **124–150 ms** to **592–698 ms**. Keep normal read-ahead as the default on this workload. Consider both tail latency and physical bytes when comparing policies. [Per-trial NVMe read advice results](https://github.com/linkstream-lab/tgengine/blob/main/benchmarks/results/storage-nvme-read-advice-4080.json)
+
 [Warm paired runs](https://github.com/linkstream-lab/tgengine/blob/main/benchmarks/results/storage-full-warm-4080.json) · [Capacity check](https://github.com/linkstream-lab/tgengine/blob/main/benchmarks/results/storage-full-capacity-4080.json) · [Cold storage check](https://github.com/linkstream-lab/tgengine/blob/main/benchmarks/results/storage-full-cold-4080.json)
 
 A matching snapshot can be reused for the warm comparison.

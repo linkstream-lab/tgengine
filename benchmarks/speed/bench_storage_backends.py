@@ -44,7 +44,7 @@ def request_cold_pages(index):
             os.posix_fadvise(f.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
 
 
-def run(args, mode, history, start):
+def run(args, mode, history, start, destinations):
     cold = args.cold
     if cold:
         request_cold_pages(args.index)
@@ -76,7 +76,7 @@ def run(args, mode, history, start):
     subset = batches[start:start + args.warmup + args.steps]
     if len(subset) != args.warmup + args.steps:
         raise ValueError("Index has too few training batches for the selected window")
-    negatives = MatchedNegatives(data.dst[:data.train_end:1024].contiguous().to(device))
+    negatives = MatchedNegatives(destinations.to(device))
     pipe = DataPipeline(model.gather_spec, graph)
     worker = AsyncDataPipeline(model.gather_spec, graph, negatives) if mode in ("resident-prefetch", "prefetch", "fixed", "joint") else None
     stream = torch.cuda.current_stream(device)
@@ -170,7 +170,8 @@ def main():
         write_index(args.index, dataset, args.batch, name=args.prepare_dataset)
         del dataset
 
-    index = PersistentIndex(args.index, negatives=False, io_advice=args.io_advice)
+    index = PersistentIndex(args.index, negatives=False)
+    destinations = index.dataset.dst[:index.dataset.train_end:1024].contiguous()
     start = max(0, index.dataset.train_end // (2 * args.batch))
     report = dict(gpu=torch.cuda.get_device_name(), torch=torch.__version__, batch=args.batch,
                   warmup=args.warmup, timed_steps=args.steps, total_events=index.dataset.num_edges,
@@ -186,7 +187,7 @@ def main():
             for mode in modes:
                 torch.cuda.empty_cache()
                 try:
-                    result = run(args, mode, history, start)
+                    result = run(args, mode, history, start, destinations)
                 except torch.cuda.OutOfMemoryError:
                     if args.gpu_budget_mib is None:
                         raise
