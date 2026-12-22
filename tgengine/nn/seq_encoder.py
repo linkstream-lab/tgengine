@@ -116,16 +116,26 @@ class MambaSeqEncoder(SequenceEncoder):
 
 
 class GRUSeqEncoder(SequenceEncoder):
-    """GRU-based sequence encoder."""
+    """GRU-based sequence encoder with zero-sync static-shape CUDA Graph support."""
 
-    def __init__(self, d_model: int, n_layers: int = 1):
+    def __init__(self, d_model: int, n_layers: int = 1, static_mask: bool = True):
         super().__init__()
         self.rnn = nn.GRU(d_model, d_model, num_layers=n_layers, batch_first=True)
+        self.static_mask = static_mask
 
     def forward(self, seq: Tensor, mask: Tensor) -> Tensor:
         lengths = mask.sum(dim=1)
         order = (~mask).int().argsort(dim=1, stable=True)
         tokens = seq.gather(1, order.unsqueeze(-1).expand_as(seq))
+        if self.static_mask:
+            # Causal GRU output at index (lengths - 1) is mathematically identical
+            # to pack_padded_sequence on left-compacted valid tokens, with zero
+            # host sync and full CUDA Graph capture compatibility.
+            out, _ = self.rnn(tokens)
+            last_idx = (lengths - 1).clamp_min(0)
+            batch_idx = torch.arange(seq.size(0), device=seq.device)
+            hidden = out[batch_idx, last_idx]
+            return hidden.masked_fill((lengths == 0).unsqueeze(-1), 0)
         packed = nn.utils.rnn.pack_padded_sequence(
             tokens, lengths.clamp_min(1).cpu(), batch_first=True, enforce_sorted=False
         )

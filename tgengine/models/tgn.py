@@ -54,11 +54,15 @@ class TGN(TemporalModel):
         self.time_enc = Time2Vec(d_model)
         # Project (edge_feat + time + mem) → d_model for sequence encoding
         self.feat_proj = nn.Linear(d_edge + d_model + d_model, d_model)
-        self.encoder = GRUSeqEncoder(d_model, n_gru_layers)
+        self.encoder = GRUSeqEncoder(d_model, n_gru_layers, static_mask=True)
         self.decoder = BilinearDecoder(d_model)
 
         # Message function: [src_mem | dst_mem | time_enc | edge_feat] → message
         self.msg_fn = nn.Linear(d_model * 2 + d_model + d_edge, d_model)
+
+    @property
+    def supports_batch_replay(self) -> bool:
+        return bool(getattr(self.encoder, "static_mask", False))
 
     def encode(self, batch: PreparedBatch) -> EmbeddingBundle:
         src = self._embed(batch.src, batch.src_neighbors, batch.time)
